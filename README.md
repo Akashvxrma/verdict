@@ -1,6 +1,6 @@
 # Verdict
 
-**Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform (`v1.0.0`).**
+**Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform (`v1.1.0`).**
 
 Verdict turns natural-language data analysis from unverified guesses into an auditable pipeline. Every generated query runs inside an isolated read-only sandbox, results undergo deterministic sanity and sensitivity checks, complex root-cause questions decompose into multi-step SQL + AST-guarded Python analyses, and every narrative figure binds directly to a verified result cell.
 
@@ -41,8 +41,9 @@ See [`docs/API.md`](docs/API.md) for the HTTP/JSON contract, [`docs/DEPLOYMENT.m
 
 ## Key Capabilities
 
-- **Multi-turn analytical threads (`/api/threads/{id}`):** conversational follow-ups with thread context isolation so follow-up answers never pollute standalone cache entries.
-- **Read-only local schema profiling & privacy boundary (`verdict/engine/profiler.py`):** computes row counts, NULL rates, min/max bounds, low-cardinality distinct values, and explicit/inferred foreign keys cached by DB SHA-256. Cloud model prompts never receive raw rows or sampled column values; local Qwen receives full schema/value context.
+- **Live streaming progress & multi-turn analytical threads (`POST /api/ask/stream`, `GET /api/threads`):** Server-Sent Events stream real-time analysis stages (`profiling`, `generating`, `executing`, `repairing`, `verifying`, `investigating`, `narrating`) with conversational follow-ups, one-click schema-grounded follow-up suggestions (`suggested_followups`), and full Thread Brief Markdown export.
+- **Interactive workbench & dataset management (`Data`, `History`, `Admin`, `AutoChart`):** switch between valid bar/line/scatter chart modes, export charts as SVG, run read-only ad-hoc queries with CSV export in the SQL Workbench, delete user-uploaded databases (`DELETE /api/databases/{id}`), browse grouped conversation threads, inspect live server health, and manage the Answer Cache (`/api/admin/cache`).
+- **Read-only local schema profiling & privacy boundary (`verdict/engine/profiler.py`, `verdict/connectors/postgres.py`):** computes row counts, NULL rates, min/max bounds, low-cardinality distinct values, and explicit/inferred foreign keys (including PostgreSQL `pg_class.reltuples` and `information_schema` FKs) cached by DB SHA-256. Cloud model prompts never receive raw rows or sampled column values; local Qwen receives full schema/value context.
 - **Bounded inspect-plan-repair loop (`verdict/engine/repair.py`):** automatically detects execution errors, empty results, NULL scalars, filtered `COUNT(*) = 0` queries, and filter literal casing/spelling mismatches, probing and repairing up to `VERDICT_REPAIR_MAX_ITERS` times.
 - **Sanity, ambiguity & anti-memorization checks (`verdict/engine/sanity.py`, `verdict/verifier/perturb.py`, `verdict/engine/ambiguity.py`):** flags Cartesian/multiplicative join fan-out, out-of-range counts or percentages, missing domain schema concepts, genuine two-meaning SQL splits with inline disambiguation, and table-ignoring constant literals via DDL-only schema clones and synthetic probe rows.
 - **Multi-step analytical planner & Python sandbox (`verdict/engine/planner.py`, `verdict/verifier/python_sandbox.py`):** plans SQL + Python statistical analyses (variance decomposition, anomaly detection, correlation) with AST allowlisting, disabled file I/O (`builtins.open`/`io.open` blocked), row caps (`5000`), and JSON output caps (`4 MB`).
@@ -92,7 +93,7 @@ docker compose --profile ollama up --build
 To bake optional DuckDB and PostgreSQL connector drivers into the image:
 
 ```bash
-docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.0.0 .
+docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.1.0 .
 ```
 
 ## Evaluation & Honest Benchmarks

@@ -117,6 +117,65 @@ export function toExecutiveBrief(a: AskResponse): string {
   return out.join('\n')
 }
 
+export function toThreadBrief(turns: AskResponse[]): string {
+  if (turns.length === 0) return ''
+  const first = turns[0]
+  const out: string[] = [
+    `# Investigation Brief: ${first.question}`,
+    '',
+    `- **Database:** \`${first.database_id}\``,
+    `- **Thread ID:** \`${first.thread_id || first.ask_id}\``,
+    `- **Turns:** ${turns.length}`,
+    `- **Model:** ${first.model_label} (\`${first.model}\`)`,
+    '',
+    '## Executive Summary',
+    '',
+  ]
+  const latest = turns[turns.length - 1]
+  if (latest.narrative?.summary) {
+    out.push(latest.narrative.summary)
+    out.push('')
+  }
+  if (latest.answer_text) {
+    out.push(`**Latest answer:** ${latest.answer_text}`)
+    out.push('')
+  }
+  out.push('## Turn-by-Turn Analysis')
+  out.push('')
+  turns.forEach((turn, idx) => {
+    out.push(`### Turn ${idx + 1}: ${turn.question}`)
+    out.push('')
+    out.push(`- **Trust Level:** ${LEVEL_WORD[turn.level]} | **Created:** ${turn.created_at}`)
+    if (turn.answer_text) out.push(`- **Answer:** ${turn.answer_text}`)
+    if (turn.narrative?.summary) out.push(`- **Summary:** ${turn.narrative.summary}`)
+    for (const b of turn.narrative?.bullets ?? []) {
+      out.push(`- **Finding:** ${b}`)
+    }
+    for (const w of turn.sanity?.warnings ?? []) {
+      out.push(`- **Sanity warning:** ${w}`)
+    }
+    if (turn.sql) {
+      out.push('')
+      out.push('```sql')
+      out.push(turn.sql)
+      out.push('```')
+    }
+    out.push('')
+  })
+  return out.join('\n')
+}
+
+export function downloadThreadBrief(turns: AskResponse[]) {
+  if (turns.length === 0) return
+  const text = toThreadBrief(turns)
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${slug(turns[0].question)}-thread-brief.md`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 function slug(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'answer'
 }

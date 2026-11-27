@@ -158,6 +158,83 @@ def result_json(r: ExecutionResult) -> dict:
     }
 
 
+def suggest_followups(a: Answer, profile=None) -> list[str]:
+    """Generate up to 3 deterministic schema-grounded follow-up questions."""
+    if a.verdict == "reject" or profile is None or not getattr(profile, "tables", None):
+        return []
+
+    lin = lineage(a.sql) if a.sql else None
+    used_cols = {str(c).lower().split(".")[-1] for c in (lin.get("columns", []) if lin else [])}
+    used_cols |= {str(c).lower() for c in (a.columns or ())}
+    used_tables = [str(t).lower() for t in (lin.get("tables", []) if lin else [])]
+
+    all_tables = list(profile.tables)
+    target_tables = [t for t in all_tables if t.name.lower() in used_tables] or all_tables[:2]
+
+    suggestions: list[str] = []
+
+    def _is_id(name: str) -> bool:
+        low = name.lower()
+        return low == "id" or low.endswith("_id")
+
+    def _is_date_col(col) -> bool:
+        if _DATE_TOKEN_RE.search(col.name):
+            return True
+        return isinstance(col.min_value, str) and bool(_ISO_DATE_RE.match(col.min_value))
+
+    def _is_numeric_col(col) -> bool:
+        t = (col.col_type or "").upper()
+        return any(k in t for k in ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC"))
+
+    # 1. Unused low-cardinality categorical breakdown
+    for tbl in target_tables:
+        for col in tbl.columns:
+            if _is_id(col.name) or _is_date_col(col) or col.name.lower() in used_cols:
+                continue
+            if 2 <= col.distinct_count <= 25 and not _is_numeric_col(col):
+                suggestions.append(f"Break this down by {col.name}")
+                break
+        if suggestions:
+            break
+
+    # 2. Trend over detected unused date column
+    for tbl in target_tables:
+        for col in tbl.columns:
+            if col.name.lower() in used_cols:
+                continue
+            if _is_date_col(col):
+                suggestions.append(f"Plot monthly trend over {col.name}")
+                break
+        if len(suggestions) >= 2:
+            break
+
+    # 3. Root-cause investigation or cross-table comparison
+    if getattr(a, "analysis_mode", "direct") != "investigation":
+        metric = None
+        for tbl in target_tables:
+            for col in tbl.columns:
+                if _is_numeric_col(col) and not _is_id(col.name):
+                    metric = col.name
+                    break
+            if metric:
+                break
+        suggestions.append(f"Why did {metric or (target_tables[0].name if target_tables else 'this metric')} change over time?")
+    elif len(all_tables) > 1:
+        other = next((t.name for t in all_tables if t.name.lower() not in used_tables), all_tables[0].name)
+        suggestions.append(f"Compare segments across {other}")
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in suggestions:
+        k = item.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(item)
+        if len(out) == 3:
+            break
+    return out
+
+
 def ask_response(
     a: Answer, *, ask_id: str, database_id: str, model_id: str, model_label: str,
     latency_ms: int, created_at: str, tested_trust: dict | None,
@@ -254,4 +331,5 @@ def ask_response(
         "steps": show_steps,
         "chart": chart,
         "narrative": a.narrative.to_dict() if getattr(a, "narrative", None) is not None else None,
+        "suggested_followups": suggest_followups(a, getattr(a, "profile", None)),
     }

@@ -157,6 +157,7 @@ export type AskResponse = {
   steps?: AnalysisStep[]
   chart?: ChartSpec | null
   narrative?: Narrative | null
+  suggested_followups?: string[]
 }
 
 export type AskSummary = {
@@ -429,4 +430,35 @@ export type Settings = {
   model: string
   second_model: boolean | string | null
   second_model_id: string | null
+}
+
+export type ThreadSummary = {
+  thread_id: string
+  database_id: string
+  root_question: string
+  latest_level: Level
+  turn_count: number
+  latest_answer_text: string | null
+  updated_at: string
+}
+
+export type AdminCacheEntry = {
+  database_id: string
+  question: string
+  created_at: string
+}
+
+export type HealthStatus = {
+  ok: boolean
+  app_db: boolean
+  databases: Record<string, boolean>
+  models: Record<string, boolean>
+  attempts: number
+  thresholds_placeholder: boolean
+  results_ready: boolean
+}
+
+export type AskStageEvent = {
+  stage: string
+  detail: string
 }

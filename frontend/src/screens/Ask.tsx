@@ -12,10 +12,10 @@ import { ResultTable, SqlBlock } from '../components/ResultTable'
 import { api, ApiError, notifyChanged } from '../lib/api'
 import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
-import { download } from '../lib/export'
+import { download, downloadThreadBrief } from '../lib/export'
 import { formatCell, formatDate, seconds, timeAgo } from '../lib/format'
 import { useSession } from '../lib/useSession'
-import type { AskResponse, AskSummary, Level, MeaningOption, VerifiedCitation } from '../lib/types'
+import type { AskResponse, AskStageEvent, AskSummary, Level, MeaningOption, VerifiedCitation } from '../lib/types'
 
 const TRY: Record<string, string[]> = {
   olist: [
@@ -54,6 +54,7 @@ export default function Ask() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<{ title: string; text: string } | null>(null)
   const [noCredits, setNoCredits] = useState<string | null>(null)
+  const [stages, setStages] = useState<AskStageEvent[]>([])
   const { me } = useSession()
   const { current: db, databases, choose } = useDatabase()
   const [thread, setThread] = useState<AskResponse[]>([])
@@ -69,7 +70,19 @@ export default function Ask() {
   }, [dbParam, choose])
 
   const idParam = params.get('id')
+  const threadParam = params.get('thread')
   useEffect(() => {
+    if (threadParam) {
+      api
+        .thread(threadParam)
+        .then((turns) => {
+          if (turns[0]) choose(turns[0].database_id)
+          setThread(turns)
+          setError(null)
+        })
+        .catch((e) => setError({ title: 'Could not open that thread', text: e instanceof Error ? e.message : '' }))
+      return
+    }
     if (!idParam) return
     api
       .getAsk(idParam)
@@ -83,7 +96,7 @@ export default function Ask() {
         }
       })
       .catch((e) => setError({ title: 'Could not open that question', text: e instanceof Error ? e.message : '' }))
-  }, [idParam, choose])
+  }, [idParam, threadParam, choose])
 
   async function submit(q: string, isFollowUp = false) {
     const text = q.trim()
@@ -91,17 +104,23 @@ export default function Ask() {
     if (isFollowUp) setFollowUp('')
     else setQuestion(text)
     setPendingQuestion(text)
+    setStages([])
     setLoading(true)
     setError(null)
     setNoCredits(null)
-    if (idParam || dbParam || qParam) setParams({}, { replace: true })
+    if (idParam || threadParam || dbParam || qParam) setParams({}, { replace: true })
 
     const lastTurn = thread[thread.length - 1]
     const threadId = isFollowUp ? (lastTurn?.thread_id ?? lastTurn?.ask_id) : undefined
     const parentAskId = isFollowUp ? lastTurn?.ask_id : undefined
 
     try {
-      const res = await api.ask(text, db.id, { threadId, parentAskId, mode })
+      const res = await api.askStream(text, db.id, {
+        threadId,
+        parentAskId,
+        mode,
+        onStage: (ev) => setStages((prev) => [...prev, ev]),
+      })
       setThread((prev) => (isFollowUp ? [...prev, res] : [res]))
       setRecent(await api.recentAsks())
       notifyChanged()
@@ -111,6 +130,7 @@ export default function Ask() {
       notifyChanged()
     } finally {
       setPendingQuestion('')
+      setStages([])
       setLoading(false)
     }
   }
@@ -154,17 +174,28 @@ export default function Ask() {
             </p>
           </div>
           {thread.length > 0 && (
-            <button
-              onClick={() => {
-                setThread([])
-                setQuestion('')
-                setFollowUp('')
-                setError(null)
-              }}
-              className="rounded-full border border-line px-4 py-1.5 text-xs text-muted hover:border-brand hover:text-ink"
-            >
-              New thread
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {thread.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => downloadThreadBrief(thread)}
+                  className="rounded-full border border-line px-4 py-1.5 text-xs text-ink hover:border-brand"
+                >
+                  Download Thread Brief (.md)
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setThread([])
+                  setQuestion('')
+                  setFollowUp('')
+                  setError(null)
+                }}
+                className="rounded-full border border-line px-4 py-1.5 text-xs text-muted hover:border-brand hover:text-ink"
+              >
+                New thread
+              </button>
+            </div>
           )}
         </div>
 
@@ -264,7 +295,23 @@ export default function Ask() {
 
         {loading && (
           <div className={thread.length > 0 ? 'mt-6' : ''}>
-            <Loading question={pendingQuestion || question} />
+            <Loading question={pendingQuestion || question} stages={stages} />
+          </div>
+        )}
+
+        {thread.length > 0 && !loading && latest?.suggested_followups && latest.suggested_followups.length > 0 && (
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted">Suggested follow-ups:</span>
+            {latest.suggested_followups.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => void submit(q, true)}
+                className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink hover:border-brand"
+              >
+                {q}
+              </button>
+            ))}
           </div>
         )}
 
@@ -323,7 +370,19 @@ export default function Ask() {
   )
 }
 
-function Loading({ question }: { question: string }) {
+const STAGE_LABELS: { key: string; label: string }[] = [
+  { key: 'profiling', label: 'Profiling schema' },
+  { key: 'generating', label: 'Generating candidates' },
+  { key: 'executing', label: 'Executing SQL' },
+  { key: 'repairing', label: 'Self-repairing SQL' },
+  { key: 'verifying', label: 'Verifying verdict' },
+  { key: 'investigating', label: 'Multi-step analysis' },
+  { key: 'narrating', label: 'Binding narrative' },
+]
+
+function Loading({ question, stages }: { question: string; stages: AskStageEvent[] }) {
+  const seen = new Map(stages.map((s) => [s.stage, s.detail]))
+  const latestStage = stages[stages.length - 1]
   return (
     <div className="rounded-2xl border border-brand/40 bg-surface p-6">
       <div className="mb-4 text-sm text-muted">"{question}"</div>
@@ -331,11 +390,29 @@ function Loading({ question }: { question: string }) {
         <svg viewBox="0 0 24 24" className="anim-spin h-5 w-5" fill="none" stroke="var(--color-accent)" strokeWidth={2.5}>
           <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
         </svg>
-        <span className="font-semibold">Analyzing and verifying</span>
+        <span className="font-semibold">{latestStage?.detail || 'Analyzing and verifying'}</span>
       </div>
-      <p className="mt-2 text-sm text-muted">
-        Profiling schema, running read-only SQL/Python checks, repairing mismatches if needed, and verifying every output figure.
-      </p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {STAGE_LABELS.map((item) => {
+          const isCurrent = latestStage?.stage === item.key
+          const isDone = seen.has(item.key) && !isCurrent
+          return (
+            <span
+              key={item.key}
+              className={`rounded-full border px-2.5 py-0.5 text-xs ${
+                isCurrent
+                  ? 'border-brand bg-brand/15 text-ink'
+                  : isDone
+                    ? 'border-lv-green/40 text-lv-green'
+                    : 'border-line text-muted'
+              }`}
+            >
+              {isDone ? 'Done: ' : isCurrent ? 'Active: ' : ''}
+              {item.label}
+            </span>
+          )
+        })}
+      </div>
     </div>
   )
 }

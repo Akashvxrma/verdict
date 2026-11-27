@@ -171,7 +171,8 @@ Response:
   "sanity": { "ok": true, "warnings": [], "checks": [] },
   "steps": [],
   "chart": null,
-  "narrative": { "summary": "Verified result for COUNT(*): 4,500.", "bullets": [], "citations": [] }
+  "narrative": { "summary": "Verified result for COUNT(*): 4,500.", "bullets": [], "citations": [] },
+  "suggested_followups": []
 }
 ```
 
@@ -205,6 +206,15 @@ Field notes:
 - `steps`: `[{step_id, title, kind, sql, code, status, columns, rows, row_count, summary, error, elapsed_ms}]` for multi-step SQL and sandboxed Python analysis.
 - `chart`: `{type: 'line' | 'bar' | 'scatter', title, x_key, y_keys, x_label, y_label, points}` inferred deterministically from result shape and types, or `null`.
 - `narrative`: `{summary, bullets, citations: [{id, text, step_id, row, col, value}]}` where every cited number is programmatically bound to a verified cell.
+- `suggested_followups`: up to 3 deterministic schema-grounded follow-up questions tailored to columns/tables not yet used (`[]` on `reject`).
+
+## `POST /api/ask/stream`
+
+Same request body and credit/review semantics as `POST /api/ask`, returning `text/event-stream` Server-Sent Events:
+
+- `event: stage` -> `{"stage": "profiling" | "generating" | "executing" | "repairing" | "verifying" | "investigating" | "narrating" | "cache", "detail": "..."}`
+- `event: done` -> the exact `AskResponse` JSON object
+- `event: error` -> `{"status": 400 | 402 | 429 | 503 | 504 | 500, "detail": "..."}`
 
 ## Asks
 
@@ -214,6 +224,7 @@ The caller's own asks only (the provider sees all). Another user's ask is 404.
 |---|---|---|
 | `GET /api/asks?limit=20&database_id=` | | `[{ask_id, database_id, question, level, answer_text, created_at, flagged}]`, newest first |
 | `GET /api/asks/{ask_id}` | | The full `/api/ask` response, plus the current `review_id`, `flagged` and `flag_note` |
+| `GET /api/threads?limit=50&database_id=` | | `[{thread_id, database_id, root_question, latest_level, turn_count, latest_answer_text, updated_at}]`, newest first |
 | `GET /api/threads/{thread_id}` | | `AskResponse[]`, oldest first, for all turns in one analysis thread owned by caller (or admin). 404 if unknown. |
 | `GET /api/asks/{ask_id}/events` | | The history of the ask, oldest first: `[{actor, action, detail, created_at}]`. `actor` is `verdict` or `analyst`. `action` is `asked`, `flagged`, `chosen`, `approved`, `fixed` or `rejected`. Asks made before 25 Nov have no events. |
 | `POST /api/asks/{ask_id}/flag` | `{"note": "..."}` | `{"ok": true, "review_id": "r_..."}`. The analyst says a Trusted answer is wrong, and it goes to the review queue. |
@@ -313,6 +324,7 @@ What each item holds:
 |---|---|
 | `GET /api/databases` | `[{id, name, description, source, available, tables_count}]`. `source` is `preloaded` or `upload`. If `available` is false, the file is not there yet. `description` is one line about the data (empty for uploads). |
 | `POST /api/databases/upload` | Multipart, with the file in the field `file` (CSV, XLSX, Parquet or SQLite, up to 50 MB). Returns `{id, name, source, available, tables_count, tables, columns}`. 403 when the server has uploads turned off. Old uploads may be deleted automatically (`VERDICT_UPLOAD_TTL_HOURS`). |
+| `DELETE /api/databases/{id}` | Returns `{ok: true, id}` and deletes the uploaded SQLite file. 403 on preloaded databases; 404 on another user's upload. |
 | `GET /api/databases/{id}/schema` | `{id, name, tables: [{name, row_count, columns: [{name, type}]}]}` |
 | `GET /api/databases/{id}/profile` | `{database_id, hash, tables: [{name, row_count, columns: [{name, type, null_pct, distinct_count, min, max, top_values}]}], relationships: [{from_table, from_column, to_table, to_column, source}]}` |
 | `GET /api/models` | `[{id, label, kind, provider, private, reachable}]`. `kind` is `own` (the trained Qwen that answers analysts), `base` (the untrained Qwen, `qwen-base`, Model Arena only) or `outside` (Gemini, ChatGPT and others, Model Arena only). Only `own` models can be used for Ask; asking with a `base` model gives 400. `provider` is how the server reaches it: `openai` (vLLM, Ollama or an OpenAI-style cloud API) or `gemini`. Outside models other than Gemini are listed only when their API key is set on the server. |
