@@ -4,7 +4,25 @@ All notable changes to Verdict are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - end-product
+## [1.1.0] - 2026-11-28
+
+### Added
+- **Live SSE Streaming and Follow-Ups:** Added `POST /api/ask/stream` (`stage`, `done`, `error` Server-Sent Events) backed by `on_stage` callbacks in `verdict/engine/ask.py`, plus deterministic schema-grounded `suggested_followups` in `verdict/api/present.py`, clickable follow-up chips and live stage checklist in `frontend/src/screens/Ask.tsx`, and multi-turn `toThreadBrief` / "Download Thread Brief (.md)" export in `frontend/src/lib/export.ts`.
+- **Interactive UI and Workbench Polish:** Added `Bar | Line | Scatter` chart mode switching and SVG download in `AutoChart.tsx`; `DELETE /api/databases/{id}` upload deletion with confirmation and collapsible read-only SQL Workbench (with CSV export) in `Data.tsx`; grouped `GET /api/threads` view with turn counts in `History.tsx`; Answer Cache inspection/clearing in `Admin.tsx`; and compact `/api/health` sidebar indicator in `AppShell.tsx`.
+- **Engine, Connector and Lifecycle Polish:** Added domain synonym expansion for knowledge meanings/examples in `verdict/engine/knowledge.py` while keeping `find_conflict` strict (`use_synonyms=False`, `near >= 0.9`); PostgreSQL FK and row-count extraction in `verdict/connectors/postgres.py`; and graceful `ask_pool.shutdown(wait=False, cancel_futures=True)` in `verdict/api/main.py` lifespan teardown.
+- **Stream Cancellation:** `_run_fresh` now accepts an optional caller-supplied `cancel_event` parameter; `ask_stream` creates and sets a `stream_cancel` event in its `finally` block so the pipeline worker stops promptly when the SSE connection drops.
+
+### Fixed
+- **Standard SQL cast in `postgres.py`:** Replaced `c.reltuples::bigint` with `COALESCE(CAST(c.reltuples AS BIGINT), 0)` so the query parses cleanly via `sqlglot.transpile` without PostgreSQL-specific cast syntax.
+- **Stream cancellation propagation:** `ask_stream` now passes its own `threading.Event` to `_run_fresh` and sets it in `finally`, ensuring the background worker is signalled when the SSE connection is closed or aborted.
+
+### Verification (all gates on `end-product` before merge)
+- pytest: 354 passed, 7 skipped
+- eval offline: 24/24 (100.0%)
+- npm lint: 0 warnings, 0 errors (oxlint)
+- npm build: clean (vite, 57 modules)
+- e2e browser: 8/8 routes pass
+- docker compose config: valid
 
 ### Added
 - **Live SSE Streaming & Follow-Ups:** Added `POST /api/ask/stream` (`stage`, `done`, `error` Server-Sent Events) backed by `on_stage` callbacks in `verdict/engine/ask.py`, plus deterministic schema-grounded `suggested_followups` in `verdict/api/present.py`, clickable follow-up chips and live stage checklist in `frontend/src/screens/Ask.tsx`, and multi-turn `toThreadBrief` / "Download Thread Brief (.md)" export in `frontend/src/lib/export.ts`.

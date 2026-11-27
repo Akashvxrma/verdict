@@ -202,16 +202,20 @@ def _run_fresh(
     thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
     conversation_context: str | None = None, auto_repair: bool = True,
     on_stage: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Run the pipeline in a worker thread, at most max_concurrent_asks at a
     time, and stop waiting after ask_timeout_s.
 
     A stopped ask sets ``cancel_event`` so remaining LLM/SQL attempts stop
     immediately, while keeping its slot until the worker thread exits.
+
+    ``cancel_event`` may be supplied by callers (e.g. the SSE stream endpoint)
+    so they can signal cancellation independently of the timeout mechanism.
     """
     if not s.ask_slots.acquire(timeout=s.queue_wait_s):
         raise HTTPException(503, BUSY)
-    cancel_event = threading.Event()
+    cancel_event = cancel_event if cancel_event is not None else threading.Event()
     deadline = time.monotonic() + s.ask_timeout_s
     try:
         future = s.ask_pool.submit(
@@ -299,6 +303,7 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
 
     def _generate():
         reserved_price = 0
+        stream_cancel = threading.Event()
         try:
             db, model, m2, key, reserved_price, conversation_context = _prepare_ask(
                 s, user, body.question, body.database_id, body.model, thread_id=body.thread_id
@@ -335,6 +340,7 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
                         on_stage=lambda st, detail: events_q.put(
                             ("stage", {"stage": st, "detail": detail})
                         ),
+                        cancel_event=stream_cancel,
                     )
                     events_q.put(("result", result))
                 except BaseException as exc:  # pragma: no cover - forwarded to stream
@@ -367,6 +373,7 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
                 {"status": 500, "detail": "Something went wrong on the server. You were not charged."},
             )
         finally:
+            stream_cancel.set()
             if reserved_price:
                 s.release_credits(user["id"], reserved_price)
 

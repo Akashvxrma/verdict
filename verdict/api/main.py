@@ -68,7 +68,7 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
                 monitor_thread.join(timeout=2.0)
             state_obj.ask_pool.shutdown(wait=False, cancel_futures=True)
 
-    app = FastAPI(title="Verdict API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="Verdict API", version="1.1.0", lifespan=lifespan)
     app.state.verdict = state_obj
     app.state.auth_limiter = RateLimiter(app.state.verdict.auth_rate_per_minute)
     ensure_admin(app.state.verdict)

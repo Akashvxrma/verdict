@@ -1,6 +1,6 @@
 # Verdict
 
-**Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform (`v1.0.0`).**
+**Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform (`v1.1.0`).**
 
 Verdict turns natural-language data analysis from unverified guesses into an auditable pipeline. Every generated query runs inside an isolated read-only sandbox, results undergo deterministic sanity and sensitivity checks, complex root-cause questions decompose into multi-step SQL + AST-guarded Python analyses, and every narrative figure binds directly to a verified result cell.
 
@@ -93,7 +93,7 @@ docker compose --profile ollama up --build
 To bake optional DuckDB and PostgreSQL connector drivers into the image:
 
 ```bash
-docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.0.0 .
+docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.1.0 .
 ```
 
 ## Evaluation & Honest Benchmarks

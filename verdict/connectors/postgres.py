@@ -105,7 +105,7 @@ class PostgresConnector:
 
         row_counts: dict[str, int] = {}
         cnt_res = self.execute(
-            "SELECT c.relname, GREATEST(0, COALESCE(c.reltuples::bigint, 0)) "
+            "SELECT c.relname, GREATEST(0, COALESCE(CAST(c.reltuples AS BIGINT), 0)) "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'm')"
         )

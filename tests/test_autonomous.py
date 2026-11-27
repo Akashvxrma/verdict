@@ -611,3 +611,29 @@ def test_suggest_followups_schema_grounded_and_empty_on_reject(tmp_path):
         mode="direct",
     )
     assert suggest_followups(rej, rej.profile) == []
+
+
+def test_postgres_row_count_query_parses_via_sqlglot():
+    """Regression: CAST(c.reltuples AS BIGINT) must parse cleanly via sqlglot."""
+    import sqlglot
+
+    sql = (
+        "SELECT c.relname, GREATEST(0, COALESCE(CAST(c.reltuples AS BIGINT), 0)) "
+        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'm')"
+    )
+    parsed = sqlglot.parse(sql, read="postgres")
+    assert len(parsed) == 1 and parsed[0] is not None
+
+
+def test_ask_stream_cancel_event_parameter_accepted():
+    """Regression: _run_fresh must accept a caller-supplied cancel_event."""
+    import inspect
+    from verdict.api.routes.ask import _run_fresh
+
+    sig = inspect.signature(_run_fresh)
+    assert "cancel_event" in sig.parameters
+    assert "on_stage" in sig.parameters
+    param = sig.parameters["cancel_event"]
+    # Default must be None so callers that omit it still work
+    assert param.default is None
