@@ -1,0 +1,138 @@
+"""Execution safety: read-only connection, authorizer, AST pre-filter, deadline.
+
+The security controls are the read-only URI (``mode=ro``) and the authorizer
+callback. Both act inside SQLite, so they catch writes wherever they appear in
+the statement, including inside CTEs and subqueries. The AST pre-filter parses
+with ``sqlglot`` so valid read-only queries using ``REPLACE(...)`` or string
+literals like ``'delete'`` / ``'drop'`` are never blocked, while writes, DDL,
+and admin commands are rejected before opening a connection.
+"""
+
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import sqlglot
+from sqlglot import exp
+
+_DISALLOWED_NODES = tuple(
+    cls for cls in (
+        getattr(exp, "Insert", None),
+        getattr(exp, "Update", None),
+        getattr(exp, "Delete", None),
+        getattr(exp, "Drop", None),
+        getattr(exp, "Create", None),
+        getattr(exp, "Alter", None),
+        getattr(exp, "Command", None),
+        getattr(exp, "Pragma", None),
+        getattr(exp, "Attach", None),
+        getattr(exp, "Detach", None),
+        getattr(exp, "TruncateTable", None),
+        getattr(exp, "Merge", None),
+        getattr(exp, "Commit", None),
+        getattr(exp, "Rollback", None),
+        getattr(exp, "Transaction", None),
+    )
+    if cls is not None
+)
+
+
+_DANGEROUS_COMMANDS = frozenset({
+    "VACUUM", "REPLACE", "REINDEX", "ANALYZE", "PRAGMA", "ATTACH", "DETACH",
+    "DROP", "DELETE", "INSERT", "UPDATE", "CREATE", "ALTER", "TRUNCATE",
+    "BEGIN", "END", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE",
+    "EXEC", "EXECUTE", "CALL", "GRANT", "REVOKE", "LOAD", "INSTALL",
+    "COPY", "UPSERT", "MERGE", "SET", "SHOW", "USE", "EXPLAIN",
+})
+
+
+def looks_dangerous(sql: str) -> bool:
+    """Return True if ``sql`` parses as a non-read-only or mutating statement.
+
+    Read-only queries containing string literals like ``'drop'`` or scalar
+    functions like ``REPLACE(...)`` return False. Unparseable syntax errors and
+    partial expression typos (e.g. ``SELEC name``) also return False so SQLite's
+    read-only URI + strict authorizer handle them and genuine syntax errors report
+    ``status='error'`` instead of ``'blocked'``.
+    """
+    text = (sql or "").strip()
+    if not text:
+        return False
+    try:
+        trees = sqlglot.parse(text, read="sqlite")
+    except Exception:
+        return False
+    non_empty = [t for t in trees if t is not None]
+    if not non_empty:
+        return False
+    if len(non_empty) > 1:
+        return True
+    for tree in non_empty:
+        if isinstance(tree, exp.Command):
+            cmd = str(tree.this or "").strip().upper()
+            if cmd in _DANGEROUS_COMMANDS:
+                return True
+            continue
+        if isinstance(tree, exp.Query):
+            if any(tree.find(node) is not None for node in _DISALLOWED_NODES):
+                return True
+            if any(sel.args.get("into") is not None for sel in tree.find_all(exp.Select)):
+                return True
+            continue
+        if isinstance(tree, _DISALLOWED_NODES) or any(tree.find(node) is not None for node in _DISALLOWED_NODES):
+            return True
+    return False
+
+
+# Layer 2: the SQLite driver refuses to open a writable handle.
+def read_only_uri(db_path: str | Path, immutable: bool = True) -> str:
+    """Build ``file:///C:/path/db.sqlite?mode=ro``.
+
+    SQLite URIs need forward slashes and a leading slash. ``quote`` escapes
+    spaces in the path but leaves ``/`` and ``:`` intact. ``immutable=1`` skips
+    locking and is only safe for files that no other process writes to, such
+    as the static benchmark databases.
+    """
+    p = Path(db_path).resolve().as_posix()
+    if not p.startswith("/"):
+        p = "/" + p
+    uri = "file://" + quote(p, safe="/:")
+    return uri + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+
+
+# Layer 3: SQLite consults the authorizer for every operation while compiling
+# the statement, so a write anywhere in the statement is refused before any
+# data is touched.
+_ALLOWED = {
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    sqlite3.SQLITE_RECURSIVE,
+}
+
+
+def strict_authorizer(action, arg1, arg2, db_name, trigger_name):
+    if action in _ALLOWED:
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+# In-process deadline. SQLite calls the handler every `check_every` VM
+# instructions; returning 1 aborts the statement with "interrupted".
+# 1000 balances Python call overhead against how long a tight loop can run
+# between checks.
+def attach_deadline(con: sqlite3.Connection, timeout_s: float, check_every: int = 1000) -> None:
+    deadline = time.perf_counter() + timeout_s
+    con.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, check_every)
+
+
+def open_safe_connection(
+    db_path: str | Path, timeout_s: float | None = 5.0, immutable: bool = True
+) -> sqlite3.Connection:
+    """Open a read-only connection with the authorizer and deadline attached."""
+    con = sqlite3.connect(read_only_uri(db_path, immutable), uri=True)
+    con.set_authorizer(strict_authorizer)
+    if timeout_s is not None:
+        attach_deadline(con, timeout_s)
+    return con
