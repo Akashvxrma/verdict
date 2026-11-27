@@ -469,3 +469,145 @@ def test_sensitivity_ddl_clone_catches_limit_constant_and_multi_table_duckdb(tmp
     prof = dc.profile()
     assert [t["name"] for t in prof["tables"]] == ["orders", "customers"]
     assert prof["tables"][0]["row_count"] == 5
+
+
+def test_knowledge_synonyms_expand_without_loosening_conflict():
+    from verdict.engine.knowledge import find_conflict, matching_meanings, similar_examples
+    from verdict.verifier.types import ExecutionResult
+
+    meanings = [
+        {"term": "revenue", "definition": "Total paid amount excluding cancelled orders", "sql_hint": "SUM(amount)"},
+    ]
+    matched = matching_meanings("What was total sales by customer last year?", meanings)
+    assert len(matched) == 1 and matched[0]["term"] == "revenue"
+
+    examples = [
+        {"question": "Monthly revenue by city", "sql": "SELECT city, SUM(amount) FROM sales GROUP BY city"},
+    ]
+    sim = similar_examples("Monthly turnover by city", examples)
+    assert len(sim) == 1
+
+    # Strict known-number conflict detection stays exact/near>=0.9 without synonym expansion.
+    known = [
+        {
+            "name": "Revenue 2024",
+            "question": "What is revenue in 2024?",
+            "sql": "SELECT 100",
+            "columns": ["total"],
+            "value": [[100]],
+        },
+    ]
+    conflict, compared = find_conflict(
+        "What is sales in 2024?",
+        ExecutionResult(status="ok", columns=("total",), rows=((200,),)),
+        [],
+        known,
+    )
+    assert conflict is None and compared == 0
+
+
+def test_postgres_profile_extracts_fks_and_row_counts(monkeypatch):
+    import sys
+    import types
+    from verdict.connectors import PostgresConnector
+
+    class FakePgCursor:
+        def __init__(self):
+            self.description = None
+            self._rows = []
+
+        def execute(self, sql, params=None):
+            s = " ".join(sql.split()).lower()
+            if "information_schema.columns" in s:
+                self.description = [("table_name",), ("column_name",), ("data_type",)]
+                self._rows = [
+                    ("orders", "id", "integer"),
+                    ("orders", "customer_id", "integer"),
+                    ("customers", "id", "integer"),
+                ]
+            elif "pg_class" in s:
+                self.description = [("relname",), ("reltuples",)]
+                self._rows = [("orders", 1200), ("customers", 350)]
+            elif "information_schema.table_constraints" in s:
+                self.description = [("t1",), ("c1",), ("t2",), ("c2",)]
+                self._rows = [("orders", "customer_id", "customers", "id")]
+            else:
+                self.description = None
+                self._rows = []
+
+        def fetchmany(self, n):
+            out = self._rows[:n]
+            self._rows = self._rows[n:]
+            return out
+
+        def fetchone(self):
+            return self._rows.pop(0) if self._rows else None
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakePgConn:
+        def cursor(self):
+            return FakePgCursor()
+
+        def rollback(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda *a, **kw: FakePgConn()))
+    pg = PostgresConnector("postgresql://ro:pw@localhost:5432/analytics")
+    prof = pg.profile()
+    tables = {t["name"]: t for t in prof["tables"]}
+    assert tables["orders"]["row_count"] == 1200
+    assert tables["customers"]["row_count"] == 350
+    assert prof["relationships"] == [
+        {
+            "from_table": "orders",
+            "from_column": "customer_id",
+            "to_table": "customers",
+            "to_column": "id",
+            "source": "fk",
+        }
+    ]
+
+
+def test_suggest_followups_schema_grounded_and_empty_on_reject(tmp_path):
+    from verdict.api.present import suggest_followups
+    from verdict.engine.ask import ask
+    from verdict.engine.ingest import ingest
+    from verdict.engine.llm import FixedWriter
+
+    res = ingest(EXAMPLES_SALES, out_dir=tmp_path)
+    thresholds = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
+    ans = ask(
+        res.db_path,
+        "How many orders?",
+        writer=FixedWriter(["```sql\nSELECT COUNT(*) FROM sales\n```"] * 8),
+        thresholds=thresholds,
+        mode="direct",
+    )
+    followups = suggest_followups(ans, ans.profile)
+    assert 1 <= len(followups) <= 3
+
+    rej = ask(
+        res.db_path,
+        "What was customer satisfaction?",
+        writer=FixedWriter(["cannot_answer: no satisfaction column"] * 8),
+        thresholds=thresholds,
+        mode="direct",
+    )
+    assert suggest_followups(rej, rej.profile) == []

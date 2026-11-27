@@ -35,7 +35,7 @@ import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Callable, Literal
 
 from verdict.engine.ambiguity import find_split, label_meanings
 from verdict.engine.checks import Check, build_checks
@@ -103,6 +103,7 @@ class Answer:
     answer_text_override: str | None = None
     thread_id: str | None = None
     parent_ask_id: str | None = None
+    profile: Any = None
 
     @property
     def shown(self) -> bool:
@@ -199,12 +200,20 @@ def ask(
     diverse_prompts: bool = True,
     cancel_event: threading.Event | None = None,
     deadline: float | None = None,
+    on_stage: Callable[[str, str], None] | None = None,
 ) -> Answer:
     """Answer ``question`` from the database at ``db_path``, with a trust level.
 
     ``knowledge``: {"meanings": [...], "examples": [...], "known_numbers": [...]}
     as saved by the store. ``second_writer``: optional second model.
     """
+    def _emit(stage: str, detail: str) -> None:
+        if on_stage is not None:
+            try:
+                on_stage(stage, detail)
+            except Exception:
+                pass
+
     if not question or not question.strip():
         raise ValueError("question is empty")
     if writer is None:
@@ -214,6 +223,7 @@ def ask(
     t = thresholds or load_thresholds()
     kn = knowledge or {}
 
+    _emit("profiling", "Profiling database schema, bounds, and foreign keys")
     profile = profile_database(db_path)
     picked: PromptKnowledge = pick_knowledge(question, kn.get("meanings", []), kn.get("examples", []))
     block = picked.prompt_block()
@@ -266,10 +276,12 @@ def ask(
             analysis_mode="direct",
             thread_id=thread_id,
             parent_ask_id=parent_ask_id,
+            profile=profile,
         )
 
     analysis_mode = classify_intent(question, mode)
     if analysis_mode == "investigation":
+        _emit("investigating", "Planning and executing SQL + Python analytical steps")
         inv = run_investigation(
             db_path,
             question,
@@ -316,8 +328,10 @@ def ask(
                 analysis_mode="investigation",
                 thread_id=thread_id,
                 parent_ask_id=parent_ask_id,
+                profile=profile,
             )
         if inv.steps and inv.rows:
+            _emit("narrating", "Synthesizing verified narrative and cell citations")
             step_dicts = [st.to_dict() for st in inv.steps]
             nar = build_narrative(question, inv.columns, inv.rows, steps=step_dicts, analysis_mode="investigation")
             sql_steps = [st for st in inv.steps if st.kind == "sql" and st.status == "ok"]
@@ -402,9 +416,11 @@ def ask(
                 answer_text_override=inv.answer_text,
                 thread_id=thread_id,
                 parent_ask_id=parent_ask_id,
+                profile=profile,
             )
         analysis_mode = "direct"
 
+    _emit("generating", f"Generating {n} SQL candidate(s)")
     use_diverse = diverse_prompts and (len(profile.tables) > 1 or prompt_style != "qwen")
     attempts = generate_attempts(
         writer, schema, question, n, knowledge=block, style=prompt_style,
@@ -412,12 +428,15 @@ def ask(
         diverse_prompts=use_diverse,
         cancel_event=cancel_event, deadline=deadline,
     )
+    _emit("executing", "Executing SQL queries in isolated read-only sandbox")
     grouping = run_and_group(attempts, db_path)
     repair_attempts = 0
     repair_notes: list[str] = []
     sanity: SanityReport | None = None
 
     if auto_repair:
+        if grouping.top is None or grouping.top.is_empty_answer:
+            _emit("repairing", "Probing filter literals and repairing failed or empty SQL")
         repaired = repair_if_needed(
             db_path=db_path,
             question=question,
@@ -440,6 +459,7 @@ def ask(
         repair_attempts = repaired.repair_attempts
         repair_notes = repaired.repair_notes
 
+    _emit("verifying", "Running sanity checks, sensitivity probe, and agreement scoring")
     decision = decide(grouping, t)
     top = grouping.top
     if sanity is None and top is not None:
@@ -513,6 +533,7 @@ def ask(
     steps: list[AnalysisStep] = []
     narrative: Narrative | None = None
     if show and top is not None:
+        _emit("narrating", "Synthesizing verified narrative and chart spec")
         main_step = AnalysisStep(
             step_id="main",
             title="Primary SQL query",
@@ -556,6 +577,7 @@ def ask(
         narrative=narrative,
         thread_id=thread_id,
         parent_ask_id=parent_ask_id,
+        profile=profile,
     )
 
 

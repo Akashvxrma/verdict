@@ -4,6 +4,13 @@ All notable changes to Verdict are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - end-product
+
+### Added
+- **Live SSE Streaming & Follow-Ups:** Added `POST /api/ask/stream` (`stage`, `done`, `error` Server-Sent Events) backed by `on_stage` callbacks in `verdict/engine/ask.py`, plus deterministic schema-grounded `suggested_followups` in `verdict/api/present.py`, clickable follow-up chips and live stage checklist in `frontend/src/screens/Ask.tsx`, and multi-turn `toThreadBrief` / "Download Thread Brief (.md)" export in `frontend/src/lib/export.ts`.
+- **Interactive UI & Workbench Polish:** Added `Bar | Line | Scatter` chart mode switching and SVG download in `AutoChart.tsx`; `DELETE /api/databases/{id}` upload deletion with confirmation and collapsible read-only SQL Workbench (with CSV export) in `Data.tsx`; grouped `GET /api/threads` view with turn counts in `History.tsx`; Answer Cache inspection/clearing in `Admin.tsx`; and compact `/api/health` sidebar indicator in `AppShell.tsx`.
+- **Engine, Connector & Lifecycle Polish:** Added domain synonym expansion for knowledge meanings/examples in `verdict/engine/knowledge.py` while keeping `find_conflict` strict (`use_synonyms=False`, `near >= 0.9`); PostgreSQL FK and `pg_class.reltuples` row-count extraction in `verdict/connectors/postgres.py`; and graceful `ask_pool.shutdown(wait=False, cancel_futures=True)` in `verdict/api/main.py` lifespan teardown.
+
 ## [1.0.0] - 2026-11-28
 
 ### Added

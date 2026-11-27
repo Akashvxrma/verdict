@@ -102,9 +102,49 @@ class PostgresConnector:
                     "name": str(col), "type": str(dt), "null_pct": 0.0,
                     "distinct_count": 0, "min": None, "max": None, "top_values": [],
                 })
+
+        row_counts: dict[str, int] = {}
+        cnt_res = self.execute(
+            "SELECT c.relname, GREATEST(0, COALESCE(c.reltuples::bigint, 0)) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'm')"
+        )
+        if cnt_res.ok:
+            for row in cnt_res.rows:
+                if len(row) >= 2:
+                    try:
+                        row_counts[str(row[0])] = max(0, int(row[1]))
+                    except (TypeError, ValueError):
+                        pass
+
+        relationships: list[dict] = []
+        fk_res = self.execute(
+            "SELECT kcu.table_name, kcu.column_name, ccu.table_name, ccu.column_name "
+            "FROM information_schema.table_constraints tc "
+            "JOIN information_schema.key_column_usage kcu "
+            "  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
+            "JOIN information_schema.constraint_column_usage ccu "
+            "  ON tc.constraint_name = ccu.constraint_name AND tc.table_schema = ccu.table_schema "
+            "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public' "
+            "ORDER BY kcu.table_name, kcu.column_name"
+        )
+        if fk_res.ok:
+            for row in fk_res.rows:
+                if len(row) >= 4:
+                    relationships.append({
+                        "from_table": str(row[0]),
+                        "from_column": str(row[1]),
+                        "to_table": str(row[2]),
+                        "to_column": str(row[3]),
+                        "source": "fk",
+                    })
+
         return {
             "database_id": "postgres",
             "hash": "",
-            "tables": [{"name": t, "row_count": 0, "columns": cols} for t, cols in tables.items()],
-            "relationships": [],
+            "tables": [
+                {"name": t, "row_count": row_counts.get(t, 0), "columns": cols}
+                for t, cols in tables.items()
+            ],
+            "relationships": relationships,
         }

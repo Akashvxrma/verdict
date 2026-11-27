@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
-from verdict.api.auth import current_user
+from verdict.api.auth import current_user, is_admin
 
 from verdict.api.deps import get_database, run_sql, state
 from verdict.api.present import result_json
@@ -139,3 +139,24 @@ def sql_run(body: SqlRunRequest, request: Request, user: dict = Depends(current_
     """Run the analyst's SQL through the same safe verifier as every attempt."""
     db = get_database(state(request), body.database_id, user)
     return result_json(run_sql(db, body.sql))
+
+
+@router.delete("/databases/{db_id}")
+def delete_uploaded_database(
+    db_id: str, request: Request, user: dict = Depends(current_user)
+) -> dict:
+    """Delete an uploaded database owned by the caller (or admin)."""
+    s = state(request)
+    db = s.database(db_id, user)
+    if db is None:
+        raise HTTPException(404, f"Unknown database: {db_id}")
+    if db.source != "upload":
+        raise HTTPException(403, "Only uploaded databases can be deleted.")
+    if not is_admin(user) and db.owner != user["id"]:
+        raise HTTPException(404, f"Unknown database: {db_id}")
+    try:
+        db.path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    s.store.delete_database(db.id)
+    return {"ok": True, "id": db.id}

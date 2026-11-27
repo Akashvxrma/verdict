@@ -387,6 +387,73 @@ class Store:
             out.append(self._attach_review_meta(resp))
         return out
 
+    def list_threads(
+        self, limit: int = 50, database_id: str | None = None, user_id: str | None = None
+    ) -> list[dict]:
+        """Grouped multi-turn conversation threads, newest first."""
+        conds, args = [], []
+        if database_id:
+            conds.append("database_id = ?")
+            args.append(database_id)
+        if user_id:
+            conds.append("user_id = ?")
+            args.append(user_id)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        sql = f"""
+            WITH scoped AS (
+                SELECT
+                    COALESCE(thread_id, id) AS tid,
+                    database_id,
+                    question,
+                    level,
+                    answer_text,
+                    created_at,
+                    rowid AS rid
+                FROM asks
+                {where}
+            ),
+            ranked AS (
+                SELECT
+                    tid,
+                    database_id,
+                    question,
+                    level,
+                    answer_text,
+                    created_at,
+                    COUNT(*) OVER (PARTITION BY tid) AS turn_count,
+                    MAX(created_at) OVER (PARTITION BY tid) AS updated_at,
+                    ROW_NUMBER() OVER (PARTITION BY tid ORDER BY created_at ASC, rid ASC) AS rn_first,
+                    ROW_NUMBER() OVER (PARTITION BY tid ORDER BY created_at DESC, rid DESC) AS rn_last
+                FROM scoped
+            )
+            SELECT
+                f.tid AS thread_id,
+                f.database_id AS database_id,
+                f.question AS root_question,
+                l.level AS latest_level,
+                f.turn_count AS turn_count,
+                l.answer_text AS latest_answer_text,
+                f.updated_at AS updated_at
+            FROM ranked f
+            JOIN ranked l ON l.tid = f.tid AND l.rn_last = 1
+            WHERE f.rn_first = 1
+            ORDER BY f.updated_at DESC
+            LIMIT ?
+        """
+        rows = self._all(sql, (*args, int(limit)))
+        return [
+            {
+                "thread_id": r["thread_id"],
+                "database_id": r["database_id"],
+                "root_question": r["root_question"],
+                "latest_level": r["latest_level"],
+                "turn_count": int(r["turn_count"]),
+                "latest_answer_text": r["latest_answer_text"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
     def count_asks_since(self, since: str, user_id: str | None = None) -> dict[str, int]:
         sql, args = "SELECT level, COUNT(*) AS n FROM asks WHERE created_at >= ?", [since]
         if user_id:

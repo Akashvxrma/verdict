@@ -293,3 +293,106 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     assert "PostgreSQL" in pg_ask.json()["detail"]
     pg_sugg = client.get("/api/knowledge/suggestions?database_id=pg_warehouse", headers=_auth(tok1))
     assert pg_sugg.status_code == 200 and pg_sugg.json() == []
+
+
+def test_end_product_stream_threads_delete_and_pool_shutdown(tmp_path, monkeypatch):
+    monkeypatch.setattr("verdict.engine.ingest.uploads_root", lambda: tmp_path / "uploads")
+    writers = ScriptedWriters()
+    pg_db = Database(
+        "pg_preloaded",
+        "External Postgres",
+        Path("postgres"),
+        "preloaded",
+        engine="postgres",
+        dsn="postgresql://ro:pw@localhost:5432/analytics",
+    )
+    state = AppState(
+        store=Store(tmp_path / "app.db"),
+        models=[ModelEntry("qwen", "Qwen Scripted", "openai", True)],
+        preloaded=[pg_db],
+        results_dir=tmp_path / "results",
+        thresholds=T,
+        writer_factory=writers,
+        price_ask=1,
+        signup_credits=1,
+        uploads_enabled=True,
+        cache_enabled=False,
+    )
+    app = create_app(state)
+    with TestClient(app) as client:
+        s1 = client.post(
+            "/api/auth/signup",
+            json={"name": "StreamOne", "email": "s1@example.com", "password": "password123"},
+        )
+        tok1 = s1.json()["token"]
+        s2 = client.post(
+            "/api/auth/signup",
+            json={"name": "StreamTwo", "email": "s2@example.com", "password": "password123"},
+        )
+        tok2 = s2.json()["token"]
+
+        csv_bytes = b"order_date,city,amount\n2024-01-01,Mumbai,100\n2024-02-01,Delhi,200\n"
+        up = client.post(
+            "/api/databases/upload",
+            headers=_auth(tok1),
+            files={"file": ("metrics.csv", csv_bytes, "text/csv")},
+        )
+        assert up.status_code == 200
+        db_id = up.json()["id"]
+        db_file = next(d.path for d in state.databases() if d.id == db_id)
+        assert db_file.exists()
+
+        # Streaming Ask -> SSE stage events + done payload + suggested_followups + 1 credit spent
+        writers.replies = [_block("SELECT COUNT(*) FROM metrics")] * 8
+        with client.stream(
+            "POST",
+            "/api/ask/stream",
+            headers=_auth(tok1),
+            json={"question": "How many rows?", "database_id": db_id},
+        ) as stream_res:
+            assert stream_res.status_code == 200
+            raw = "".join(stream_res.iter_text())
+
+        events = []
+        for frame in raw.strip().split("\n\n"):
+            ev, data = "", ""
+            for line in frame.splitlines():
+                if line.startswith("event:"):
+                    ev = line.split(":", 1)[1].strip()
+                elif line.startswith("data:"):
+                    data = line.split(":", 1)[1].strip()
+            if ev and data:
+                events.append((ev, json.loads(data)))
+
+        stages = [d["stage"] for e, d in events if e == "stage"]
+        assert "profiling" in stages and "generating" in stages and "executing" in stages
+        done_payloads = [d for e, d in events if e == "done"]
+        assert len(done_payloads) == 1
+        done_ask = done_payloads[0]
+        assert done_ask["level"] == "trusted"
+        assert isinstance(done_ask.get("suggested_followups"), list)
+
+        # GET /api/threads lists caller threads and hides them from another analyst
+        th1 = client.get("/api/threads", headers=_auth(tok1)).json()
+        assert len(th1) == 1
+        assert th1[0]["thread_id"] == done_ask["thread_id"]
+        assert th1[0]["turn_count"] == 1
+        assert client.get("/api/threads", headers=_auth(tok2)).json() == []
+
+        # Second streaming ask with 0 credits remaining -> SSE error event (status 402)
+        with client.stream(
+            "POST",
+            "/api/ask/stream",
+            headers=_auth(tok1),
+            json={"question": "Total amount?", "database_id": db_id},
+        ) as low_res:
+            assert low_res.status_code == 200
+            low_raw = "".join(low_res.iter_text())
+        assert "event: error" in low_raw and '"status": 402' in low_raw
+
+        # DELETE /api/databases/{id} permissions and cleanup
+        assert client.delete("/api/databases/pg_preloaded", headers=_auth(tok1)).status_code == 403
+        assert client.delete(f"/api/databases/{db_id}", headers=_auth(tok2)).status_code == 404
+        deleted = client.delete(f"/api/databases/{db_id}", headers=_auth(tok1))
+        assert deleted.status_code == 200 and deleted.json() == {"ok": True, "id": db_id}
+        assert not db_file.exists()

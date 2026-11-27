@@ -66,6 +66,7 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
             stop_event.set()
             if monitor_thread is not None and monitor_thread.is_alive():
                 monitor_thread.join(timeout=2.0)
+            state_obj.ask_pool.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="Verdict API", version="1.0.0", lifespan=lifespan)
     app.state.verdict = state_obj
