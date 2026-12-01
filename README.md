@@ -132,6 +132,11 @@ cd frontend && npm run lint && npm run build && cd ..
 
 Verdict is a decision-support platform executing read-only SQL queries and restricted Python statistics. Validate critical business figures independently before production reliance.
 
+## Maintainer & Repository
+
+- **Author & Maintainer:** Akash Verma ([`@Akashvxrma`](https://github.com/Akashvxrma))
+- **Repository:** [`github.com/Akashvxrma/verdict`](https://github.com/Akashvxrma/verdict)
+
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Akash Verma.

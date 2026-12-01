@@ -20,6 +20,6 @@ Verdict is designed to execute untrusted AI-generated queries and analytics code
 
 Please report suspected security vulnerabilities privately rather than opening a public GitHub issue:
 
-1. Use **GitHub Security Advisories** ("Security" -> "Report a vulnerability") on [`sristyanand00/verdict`](https://github.com/sristyanand00/verdict/security).
+1. Use **GitHub Security Advisories** ("Security" -> "Report a vulnerability") on [`Akashvxrma/verdict`](https://github.com/Akashvxrma/verdict/security).
 2. Include reproduction steps, affected component/file paths, and potential impact.
 3. Expect an acknowledgment and initial triage plan within 72 hours. Do not disclose details publicly until a patched release is available.

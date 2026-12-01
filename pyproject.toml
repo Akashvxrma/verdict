@@ -1,6 +1,15 @@
 [project]
 name = "verdict"
 version = "1.1.0"
+description = "Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Akash Verma", email = "akashvermacv5@gmail.com" },
+]
+maintainers = [
+    { name = "Akash Verma", email = "akashvermacv5@gmail.com" },
+]
 requires-python = ">=3.11,<3.13"
 # The verifier, loaders and audit need only sqlglot. GPU training is an extra
 # so tests and CI do not have to install torch.
@@ -46,6 +55,11 @@ duckdb = [
 postgres = [
     "psycopg[binary]>=3.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Akashvxrma/verdict"
+Repository = "https://github.com/Akashvxrma/verdict"
+Issues = "https://github.com/Akashvxrma/verdict/issues"
 
 [build-system]
 requires = ["hatchling"]

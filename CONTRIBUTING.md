@@ -18,7 +18,7 @@ cd ..
 
 ## Development Workflow
 
-1. Fork the repository and create a topic branch from `main`.
+1. Fork [`Akashvxrma/verdict`](https://github.com/Akashvxrma/verdict) and create a topic branch from `main`.
 2. Keep `docs/API.md`, FastAPI routes/schemas (`verdict/api/`), and TypeScript types (`frontend/src/lib/types.ts`) synchronized whenever API payloads change.
 3. Add or update unit/integration tests for every bug fix, security control, or feature.
 4. Open a pull request against `main` using the PR template.

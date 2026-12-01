@@ -7,7 +7,7 @@ Reproduction guide for training and evaluating Verdict text-to-SQL models (`Qwen
 ## 0. General Guidelines
 
 - Never commit model weights, `.gguf` archives, large `.jsonl` evaluation logs, or API keys.
-- Use `https://github.com/sristyanand00/verdict.git` when cloning on a GPU training machine.
+- Use `https://github.com/Akashvxrma/verdict.git` when cloning on a GPU training machine.
 - Use consistent `--max-schema-chars 12000` across SFT, pass-rate filtering, GRPO, and evaluation runs.
 
 ---
@@ -84,7 +84,7 @@ Use a normal PowerShell (admin not needed for this part).
 ```
 E:
 cd E:\
-git clone https://github.com/sristyanand00/verdict.git
+git clone https://github.com/Akashvxrma/verdict.git
 cd E:\verdict
 python -m venv .venv
 Set-ExecutionPolicy -Scope Process Bypass

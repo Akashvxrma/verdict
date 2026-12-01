@@ -5,7 +5,7 @@ Meant for a Kaggle notebook started with "Save & Run All", so nothing has to be
 watched. Notebook settings: accelerator GPU T4, internet on, and a dataset
 holding verdict-qwen.gguf (the exported SFT model) added as input.
 
-    !git clone -q https://github.com/sristyanand00/verdict.git /kaggle/working/verdict
+    !git clone -q https://github.com/Akashvxrma/verdict.git /kaggle/working/verdict
     !python /kaggle/working/verdict/scripts/kaggle_grpo.py
 
 To train further from an earlier run, add that notebook's output (it holds
