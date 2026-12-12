@@ -3,30 +3,36 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import threading
 import time
 from pathlib import Path
 
 import sqlglot
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.execute import MAX_ROWS
-from verdict.verifier.safety import looks_dangerous
-from verdict.verifier.types import ExecutionResult
+from verdict.verifier.safety import read_only_problem
+from verdict.verifier.types import ExecutionResult, Status
+
+log = logging.getLogger(__name__)
 
 
 def duckdb_available() -> bool:
     try:
         importlib.import_module("duckdb")
-        return True
-    except Exception:
+    except (ImportError, OSError):   # not installed, or a broken native library
         return False
+    return True
 
 
-def _transpile_to_duckdb(sql: str) -> str:
+def _transpile_to_duckdb(sql: str) -> str | None:
+    """The query in DuckDB syntax, or None if it cannot be translated."""
     try:
-        return sqlglot.transpile(sql, read="sqlite", write="duckdb")[0]
-    except Exception:
-        return sql
+        out = sqlglot.transpile(sql, read="sqlite", write="duckdb")
+    except SQL_PARSE_ERRORS:
+        return None
+    return out[0] if len(out) == 1 else None
 
 
 class DuckDBConnector:
@@ -57,19 +63,31 @@ class DuckDBConnector:
         def ms() -> float:
             return round((time.perf_counter() - start) * 1000, 2)
 
-        if looks_dangerous(sql):
-            return ExecutionResult(status="blocked", error="rejected by read-only AST filter", elapsed_ms=ms())
+        # Experimental: no API route reaches this connector. DuckDB has no
+        # SQLite authorizer, so the filter fails closed, before and after
+        # translation, and blocks its file and network reader functions.
+        def blocked(why: str) -> ExecutionResult:
+            return ExecutionResult(status="blocked", error=f"rejected by read-only filter: {why}", elapsed_ms=ms())
+
+        problem = read_only_problem(sql, read="sqlite")
+        if problem:
+            return blocked(problem)
+        duck_sql = _transpile_to_duckdb(sql)
+        if duck_sql is None:
+            return blocked("the query could not be translated to DuckDB")
+        problem = read_only_problem(duck_sql, read="duckdb")
+        if problem:
+            return blocked(problem)
 
         try:
             duckdb_mod = importlib.import_module("duckdb")
-        except Exception:
+        except (ImportError, OSError):
             return ExecutionResult(
                 status="error",
                 error="duckdb is not installed; install duckdb to query Parquet or .duckdb files directly.",
                 elapsed_ms=ms(),
             )
 
-        duck_sql = _transpile_to_duckdb(sql)
         try:
             con = self._connect(duckdb_mod)
             timer = threading.Timer(max(0.1, float(timeout_s)), con.interrupt)
@@ -86,9 +104,9 @@ class DuckDBConnector:
             finally:
                 timer.cancel()
                 con.close()
-        except Exception as e:
+        except (duckdb_mod.Error, OSError) as e:
             msg = f"{type(e).__name__}: {e}"
-            status = "timeout" if "interrupt" in msg.lower() else "error"
+            status: Status = "timeout" if "interrupt" in msg.lower() else "error"
             return ExecutionResult(status=status, error=msg, elapsed_ms=ms())
 
     def _table_names(self) -> list[str]:
@@ -104,7 +122,11 @@ class DuckDBConnector:
                 con.close()
             names = [str(r[0]) for r in rows if r and r[0]]
             return names or [self.table_name]
-        except Exception:
+        except (ImportError, OSError) as e:
+            log.debug("duckdb table list unavailable: %s", type(e).__name__)
+            return [self.table_name]
+        except Exception as e:  # noqa: BLE001  (duckdb.Error when duckdb is importable; it may not be)
+            log.debug("duckdb table list failed: %s", type(e).__name__)
             return [self.table_name]
 
     def describe_schema(self, sample_rows: int = 0) -> str:

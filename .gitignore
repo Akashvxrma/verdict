@@ -22,8 +22,6 @@ VERDICT-MASTER-CONTEXT.md
 VERIFIER-BUILD-GUIDE.md
 VIDEO-SCRIPT-MONTH-1.md
 
-# Automatic change log written by scripts/watch_changes.py
-CHANGES.log
 .pytest_cache/
 
 # Personal notes, learning guides and old step-by-step scripts.
@@ -36,3 +34,11 @@ BIRD_dataset.zip
 # App state written by the API server (asks, review queue, knowledge).
 # Leading slash: only the top-level folder, not the verdict/data package.
 /data/
+
+# The model registry is hand-curated and tracked, unlike other results/*.json
+!results/models.json
+
+# Local tool state and linter caches.
+.ruff_cache/
+.mypy_cache/
+.DS_Store

@@ -2,12 +2,14 @@
 Describe the changes in this pull request and link any related issue.
 
 ## Verification Checklist
-- [ ] `.venv/bin/pytest -q` passes completely
-- [ ] `.venv/bin/python scripts/eval_v1.py --mode offline --attempts 4 --out /tmp/v1_eval_report.json` exits `0` (24/24)
-- [ ] `cd frontend && npm run lint && npm run build` reports 0 errors and 0 warnings
-- [ ] `.venv/bin/python scripts/e2e_browser_check.py` passes across all SPA routes
+- [ ] `make lint` (`ruff check verdict scripts tests` and `oxlint --deny-warnings`) passes with 0 errors and 0 warnings
+- [ ] `make typecheck` (`mypy` and `tsc -b`) passes cleanly
+- [ ] `make test` (`pytest -q`), `verdict.eval.benchmark`, and `verdict.eval.mutations` pass
+- [ ] `python -m verdict.eval.regression_gate --split all --workers 4 --out /tmp/verdict_gate` passes
+- [ ] `make test-web` and `make build` pass cleanly
+- [ ] `clients/python` SDK tests, `ruff`, and `mypy` pass (if SDK touched)
 
 ## Security & Hygiene Checklist
-- [ ] Synchronized `docs/API.md`, backend schemas/routes, and `frontend/src/lib/types.ts` (if API changed)
+- [ ] Synchronized `docs/API.md`, backend schemas/routes, `clients/python/`, and `frontend/src/lib/types.ts` (if API changed)
 - [ ] Added or updated regression tests for fixes or new behavior
 - [ ] Confirmed zero emojis, zero secrets/API keys, zero personal home paths, and no runtime database artifacts staged

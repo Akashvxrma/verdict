@@ -1,9 +1,8 @@
-from verdict.engine.knowledge import (
-    find_conflict,
+from verdict.engine.knowledge import find_conflict, similarities
+from verdict.eval.legacy.prompt_knowledge import (
     matching_meanings,
     pick_knowledge,
     similar_examples,
-    similarities,
 )
 from verdict.verifier.types import ExecutionResult
 
@@ -85,15 +84,9 @@ def test_no_answer_no_conflict():
     assert find_conflict("q", None, [ex("q", [[1]])], []) == (None, 0)
 
 
-def test_time_relative_questions_do_not_trigger_false_conflicts():
-    from verdict.engine.knowledge import is_time_relative
-
-    assert is_time_relative("What were sales last month?")
-    assert is_time_relative("Orders today?")
-    assert is_time_relative("What is our YTD revenue?")
-    assert is_time_relative("Active users this quarter")
-    assert not is_time_relative("Orders in 2017?")
-
+def test_time_relative_questions_are_still_compared():
+    # The conflict check stays strict: a different answer to the same
+    # time-relative question is still a conflict, so it is never Trusted.
     for q in ("What were sales last month?", "Revenue today?", "YTD orders?"):
         conflict, compared = find_conflict(q, res((250,)), [ex(q, [[100]])], [])
-        assert conflict is None and compared == 0
+        assert conflict is not None and compared == 1

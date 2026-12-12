@@ -12,15 +12,16 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import REPO_ROOT, results_root  # noqa: E402
-from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION  # noqa: E402
-from verdict.engine.llm import GeminiWriter, LLMError, OpenAICompatWriter  # noqa: E402
-from verdict.eval.v1_suite import run_v1_suite  # noqa: E402
+from verdict.config import REPO_ROOT, results_root
+from verdict.engine.llm import GeminiWriter, LLMError, OpenAICompatWriter
+from verdict.engine.prompts import get_version
+from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version
+from verdict.eval.v1_suite import run_v1_suite
 
 
 def _make_live_writer_factory(
@@ -34,11 +35,16 @@ def _make_live_writer_factory(
     if provider == "ollama":
         url = os.environ.get("VERDICT_QWEN_URL", "http://127.0.0.1:11434/v1")
         model = model_override or os.environ.get("VERDICT_QWEN_MODEL", "verdict-qwen")
+        # The same prompt version and decoding the product serves the model with.
+        version = qwen_prompt_version()
         writer = OpenAICompatWriter(
             url,
             model,
-            system_prompt=QWEN_SYSTEM_INSTRUCTION,
+            system_prompt=get_version(version).system,
             max_parallel=1,
+            temperature=PRODUCTION_DECODING.temperature,
+            top_p=PRODUCTION_DECODING.top_p,
+            max_tokens=PRODUCTION_DECODING.max_tokens,
         )
         if not writer.reachable():
             raise LLMError(f"Ollama/Qwen server is not reachable at {url}.")
@@ -46,7 +52,7 @@ def _make_live_writer_factory(
             "model_id": "qwen",
             "label": f"{model} (local)",
             "kind": "own",
-            "prompt_style": "qwen",
+            "prompt_style": version,
             "allow_sample_values": True,
         }
         return (lambda _case: writer), meta
@@ -89,17 +95,13 @@ def _write_results_json(report: dict, meta: dict) -> Path:
     if out_file.is_file():
         try:
             existing = json.loads(out_file.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             existing = {}
 
-    tp = report["metrics"]["trusted_precision"]
+    # "tested_trust" (the receipt's "right X% of the time") is not written here:
+    # 24 hand-written cases with scripted replies cannot stand for the real
+    # model. It comes from the trust run (scripts/trust_run.py publish).
     overall = report["overall"]
-    existing["tested_trust"] = {
-        "precision": round(float(tp["rate"]), 4),
-        "low": round(float(tp["low"]), 4),
-        "high": round(float(tp["high"]), 4),
-        "on": f"v1_suite (N={overall['n']}, {meta['model_id']})",
-    }
     row = {
         "model_id": meta["model_id"],
         "label": meta["label"],
@@ -107,7 +109,7 @@ def _write_results_json(report: dict, meta: dict) -> Path:
         "benchmark": f"verdict_v1_{overall['n']}",
         "n_questions": overall["n"],
         "accuracy": round(float(overall["rate"]), 4),
-        "measured_at": date.today().isoformat(),
+        "measured_at": datetime.now(UTC).date().isoformat(),
     }
     arena = [r for r in existing.get("arena_models", []) if isinstance(r, dict) and r.get("model_id") != meta["model_id"]]
     arena.insert(0, row)
@@ -159,7 +161,7 @@ def main() -> int:
     if args.mode == "live":
         try:
             writer_factory, meta = _make_live_writer_factory(args.provider, args.model)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  (CLI: report any provider setup failure and exit)
             print(f"Live provider error: {e}", file=sys.stderr)
             return 2
         prompt_style = meta["prompt_style"]

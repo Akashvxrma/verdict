@@ -20,16 +20,21 @@ the cache off, so users always get fresh attempts.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import inspect
 import json
 import os
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+import urllib.parse
+from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
 from typing import Protocol
 
 from verdict.config import REPO_ROOT
+from verdict.engine.serving import PRODUCTION_DECODING
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
@@ -39,7 +44,8 @@ RETRY_WAITS_S = (5, 20, 40)
 
 #: Above 0 so the 8 attempts can differ. If every attempt were identical,
 #: agreement would always be 8/8 and would say nothing about trust.
-DEFAULT_TEMPERATURE = 0.8
+#: Set in verdict.engine.serving with the other decoding settings.
+DEFAULT_TEMPERATURE = PRODUCTION_DECODING.temperature
 
 
 class LLMError(RuntimeError):
@@ -52,7 +58,32 @@ class SQLWriter(Protocol):
         ...
 
 
-class GeminiWriter:
+class _CountsTokens:
+    """Adds up the tokens the API reports for the calls of the last write().
+
+    ``last_usage`` is {"prompt_tokens", "completion_tokens"}; a count the API
+    did not report stays 0. Used only for the provider's usage statistics.
+    """
+
+    def _reset_usage(self) -> None:
+        self._usage_lock = threading.Lock()
+        self._usage = [0, 0]
+
+    def _add_usage(self, prompt_tokens, completion_tokens) -> None:
+        lock = getattr(self, "_usage_lock", None)
+        if lock is None:
+            return
+        with lock:
+            self._usage[0] += int(prompt_tokens or 0)
+            self._usage[1] += int(completion_tokens or 0)
+
+    @property
+    def last_usage(self) -> dict[str, int]:
+        p, c = getattr(self, "_usage", (0, 0))
+        return {"prompt_tokens": p, "completion_tokens": c}
+
+
+class GeminiWriter(_CountsTokens):
     """Writes SQL with Google's Gemini API.
 
     The key and model come from the environment (GEMINI_API_KEY,
@@ -118,8 +149,12 @@ class GeminiWriter:
                     config=types.GenerateContentConfig(temperature=self.temperature),
                 )
                 reply = resp.text or ""
+                meta = getattr(resp, "usage_metadata", None)
+                if meta is not None:
+                    self._add_usage(getattr(meta, "prompt_token_count", 0),
+                                    getattr(meta, "candidates_token_count", 0))
                 break
-            except Exception as e:  # network, quota, safety block
+            except Exception as e:  # noqa: BLE001  (the Gemini SDK raises network, quota and safety types; classified below)
                 err = f"{type(e).__name__}: {e}"
                 # Only "too many requests" and "server busy" are worth waiting for.
                 if wait_s is None or not any(code in err for code in ("429", "503")):
@@ -156,6 +191,7 @@ class GeminiWriter:
         cancel_event: threading.Event | None = None,
         deadline: float | None = None,
     ) -> list[str]:
+        self._reset_usage()
         n = len(prompts)
         results = _run_parallel_attempts(
             n, self.max_parallel,
@@ -173,15 +209,13 @@ class GeminiWriter:
 def _is_cancelled(cancel_event: threading.Event | None, deadline: float | None) -> bool:
     if cancel_event is not None and cancel_event.is_set():
         return True
-    if deadline is not None and time.monotonic() >= deadline:
-        return True
-    return False
+    return bool(deadline is not None and time.monotonic() >= deadline)
 
 
 def _call_one(one_fn, *args, cancel_event: threading.Event | None, deadline: float | None):
     """Invoke ``_one`` passing cancel/deadline only when supported (test fakes may omit them)."""
     params = inspect.signature(one_fn).parameters
-    kwargs = {}
+    kwargs: dict[str, object] = {}
     if "cancel_event" in params:
         kwargs["cancel_event"] = cancel_event
     if "deadline" in params:
@@ -236,7 +270,7 @@ def _run_parallel_attempts(
     return results
 
 
-class OpenAICompatWriter:
+class OpenAICompatWriter(_CountsTokens):
     """Writes SQL with any server that speaks the OpenAI chat API.
 
     One class covers both places Qwen runs:
@@ -257,16 +291,22 @@ class OpenAICompatWriter:
         base_url: str,
         model: str,
         temperature: float = DEFAULT_TEMPERATURE,
-        max_tokens: int = 512,
+        max_tokens: int = PRODUCTION_DECODING.max_tokens,
         timeout_s: float = 120.0,
         max_parallel: int = 8,
         system_prompt: str | None = None,
         api_key: str | None = None,
+        top_p: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
+        # Checked here, refused where requests are made (a bad URL reads as "unreachable",
+        # as before); only http and https URLs are ever opened.
+        self._url_ok = urllib.parse.urlsplit(self.base_url).scheme in ("http", "https")
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        #: None leaves top_p out of the request, so the server's default applies
+        self.top_p = top_p
         self.timeout_s = timeout_s
         self.max_parallel = max_parallel
         self.system_prompt = system_prompt
@@ -302,23 +342,32 @@ class OpenAICompatWriter:
         messages = [{"role": "user", "content": prompt}]
         if self.system_prompt:
             messages.insert(0, {"role": "system", "content": self.system_prompt})
-        body = json.dumps({
+        payload = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
-        }).encode("utf-8")
-        req = urllib.request.Request(
+        }
+        if self.top_p is not None:
+            payload["top_p"] = self.top_p
+        body = json.dumps(payload).encode("utf-8")
+        if not self._url_ok:
+            return "", f"model server URL must be http or https: {self.base_url!r}"
+        req = urllib.request.Request(  # noqa: S310  (http/https only: checked just above)
             f"{self.base_url}/chat/completions", data=body, headers=self._headers(), method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  (http/https only)
                 data = json.loads(resp.read().decode("utf-8"))
+            usage = data.get("usage") or {}
+            self._add_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
             return data["choices"][0]["message"]["content"] or "", None
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             return "", f"HTTP {e.code}: {detail}"
-        except Exception as e:  # connection refused, timeout, bad JSON
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                http.client.HTTPException) as e:
+            # connection refused, timeout, bad JSON, or a reply that is not the expected object
             return "", f"{type(e).__name__}: {e}"
 
     def write(
@@ -336,6 +385,7 @@ class OpenAICompatWriter:
         cancel_event: threading.Event | None = None,
         deadline: float | None = None,
     ) -> list[str]:
+        self._reset_usage()
         n = len(prompts)
         results = _run_parallel_attempts(
             n, self.max_parallel,
@@ -356,11 +406,13 @@ class OpenAICompatWriter:
         """True if the server answers GET /models. Used by /api/health."""
         import urllib.request
 
-        req = urllib.request.Request(f"{self.base_url}/models", headers=self._headers())
+        if not self._url_ok:
+            return False
+        req = urllib.request.Request(f"{self.base_url}/models", headers=self._headers())  # noqa: S310  (http/https only)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310  (http/https only)
                 return 200 <= resp.status < 300
-        except Exception:
+        except (OSError, ValueError, http.client.HTTPException):
             return False
 
 
@@ -379,3 +431,74 @@ class FixedWriter:
     def write(self, prompt: str, n: int) -> list[str]:
         self.prompts.append(prompt)
         return [self.replies[i % len(self.replies)] for i in range(n)]
+
+
+class EmbeddingError(RuntimeError):
+    """The embedding server could not embed the texts (unreachable, refused, or a bad reply)."""
+
+
+class OpenAICompatEmbedder:
+    """Texts to vectors with any server that speaks the OpenAI ``/embeddings`` API
+    (OpenAI, Ollama, vLLM, LiteLLM). The ``Embedder`` of verdict/store/vectors.py.
+
+        OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "nomic-embed-text")
+        OpenAICompatEmbedder("https://api.openai.com/v1", "text-embedding-3-small", api_key=...)
+
+    ``dim`` is learnt from the first reply (or given). Standard library only.
+    Raises EmbeddingError instead of returning a partial result.
+    """
+
+    def __init__(self, base_url: str, model: str, *, api_key: str | None = None, dim: int | None = None,
+                 timeout_s: float = 60.0, batch_size: int = 64):
+        self.base_url = base_url.rstrip("/")
+        self._url_ok = urllib.parse.urlsplit(self.base_url).scheme in ("http", "https")
+        self.model = model
+        self.api_key = api_key
+        self._dim = dim
+        self.timeout_s = timeout_s
+        self.batch_size = max(1, batch_size)
+
+    @property
+    def dim(self) -> int:
+        if self._dim is None:
+            self._dim = len(self.embed(["dimension probe"])[0])
+        return self._dim
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Content-Type": "application/json", "User-Agent": "verdict/1.0"}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    def _batch(self, texts: list[str]) -> list[list[float]]:
+        import urllib.error
+        import urllib.request
+
+        if not self._url_ok:
+            raise EmbeddingError(f"embedding server URL must be http or https: {self.base_url!r}")
+        body = json.dumps({"model": self.model, "input": texts}).encode("utf-8")
+        req = urllib.request.Request(  # noqa: S310  (http/https only: checked just above)
+            f"{self.base_url}/embeddings", data=body, headers=self._headers(), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310  (http/https only)
+                data = json.loads(resp.read().decode("utf-8"))
+            items = sorted(data["data"], key=lambda d: d.get("index", 0))
+            vectors = [[float(x) for x in d["embedding"]] for d in items]
+        except urllib.error.HTTPError as e:
+            raise EmbeddingError(f"HTTP {e.code} from the embedding server") from None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
+            raise EmbeddingError(f"{type(e).__name__} from the embedding server") from None
+        if len(vectors) != len(texts) or not vectors or any(len(v) != len(vectors[0]) for v in vectors):
+            raise EmbeddingError("the embedding server returned the wrong number or size of vectors")
+        if self._dim is not None and len(vectors[0]) != self._dim:
+            raise EmbeddingError(f"expected {self._dim}-dimensional vectors, got {len(vectors[0])}")
+        return vectors
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        out: list[list[float]] = []
+        items = list(texts)
+        for i in range(0, len(items), self.batch_size):
+            out += self._batch(items[i:i + self.batch_size])
+        if out and self._dim is None:
+            self._dim = len(out[0])
+        return out

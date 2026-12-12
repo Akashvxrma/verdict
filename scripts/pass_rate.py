@@ -32,13 +32,14 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.data.loaders import has_database, load_bird_train  # noqa: E402
-from verdict.train.batch import holdout_split  # noqa: E402
-from verdict.train.data_prep import SchemaStore, render_prompt  # noqa: E402
-from verdict.train.grpo_utils import repeat_per_group  # noqa: E402
-from verdict.train.modeling import load_for_inference  # noqa: E402
-from verdict.train.reward import SQLRewardFunction  # noqa: E402
-from verdict.train.rollout import GenerationConfig, generate_ids  # noqa: E402
+from verdict.data.loaders import has_database, load_bird_train
+from verdict.engine.prompts import QWEN_V1
+from verdict.train.batch import holdout_split
+from verdict.train.data_prep import SchemaStore, render_prompt
+from verdict.train.grpo_utils import repeat_per_group
+from verdict.train.modeling import load_for_inference
+from verdict.train.reward import SQLRewardFunction
+from verdict.train.rollout import GenerationConfig, generate_ids
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-samples", type=int, default=8, help="answers per question (use GRPO's group size)")
     p.add_argument("--temperature", type=float, default=0.9, help="use GRPO's temperature")
     p.add_argument("--max-tokens", type=int, default=256)
-    p.add_argument("--max-schema-chars", type=int, default=6000,
+    p.add_argument("--max-schema-chars", type=int, default=QWEN_V1.max_schema_chars,
                    help="schema text limit in characters; use the same value for SFT, pass rate, GRPO and evaluation")
     p.add_argument("--reward-timeout", type=float, default=30.0,
                    help="seconds each SQL execution may run when scoring samples (matches eval 30s)")
@@ -83,8 +84,8 @@ def read_done(rates_file: Path) -> tuple[dict[int, int], int]:
     good: list[str] = []
     dropped = 0
     raw = rates_file.read_bytes().decode("utf-8", errors="replace")
-    for line in raw.splitlines():
-        line = line.strip().strip("\x00")
+    for raw_line in raw.splitlines():
+        line = raw_line.strip().strip("\x00")
         if not line:
             continue
         try:

@@ -44,18 +44,19 @@ import torch
 from transformers import AutoModelForCausalLM
 
 from verdict.data.loaders import BirdTask
-from verdict.train.data_prep import SchemaStore, render_prompt
+from verdict.engine.prompts import get_version
+from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt
 from verdict.train.evaluation import evaluate_tasks
 from verdict.train.grpo_utils import group_advantages, repeat_per_group
 from verdict.train.modeling import (
-    amp_dtype,
-    needs_grad_scaler,
     LoraSettings,
     adapter_base_model,
+    amp_dtype,
     completion_token_logprobs,
     count_parameters,
     is_adapter_dir,
     load_tokenizer,
+    needs_grad_scaler,
     prepare_for_training,
     trainable_parameters,
 )
@@ -94,8 +95,10 @@ class GRPOTrainingConfig:
     # Prompt. BIRD schemas can be very long; the schema is shortened (fewer
     # sample rows, then cut) to fit, rather than truncating the prompt, which
     # would cut off the question at its end.
-    max_schema_chars: int = 6000
-    schema_sample_rows: int = 2
+    # From the training prompt version (verdict.engine.prompts), so the
+    # schema the model learns on is the one it is evaluated and served with.
+    max_schema_chars: int | None = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
+    schema_sample_rows: int = get_version(TRAINING_PROMPT_VERSION).sample_rows
     include_evidence: bool = True
     # Saved schemas for databases that are not on disk (BIRD train preparation).
     schemas_file: Path | None = None
@@ -117,7 +120,7 @@ class GRPOTrainingConfig:
     device: str = field(default_factory=lambda: "cuda" if torch.cuda.is_available() else "cpu")
 
     reward_scheme: str = "sparse"
-    reward_timeout_s: float = 30.0
+    reward_timeout_s: float = 5.0
     reward_workers: int = 8
 
 
@@ -352,7 +355,7 @@ class GRPOTrainer:
             for r, ids, adv in zip(
                 repeat_per_group(rollouts, n),
                 [ids for r in rollouts for ids in r.completion_ids],
-                advantages,
+                advantages, strict=False,
             )
         ]
         loss = self._accumulate_gradients(samples)
@@ -420,7 +423,8 @@ class GRPOTrainer:
                          f"({self.skipped_answers} so far)")
                 continue
             self._has_grads = True
-            total += loss.item()
+            if loss is not None:
+                total += loss.item()
         return total
 
     def _sequence_logprobs(self, chunk: list[tuple[list[int], list[int], float]]) -> torch.Tensor:

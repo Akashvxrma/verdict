@@ -1,142 +1,179 @@
 # Verdict
 
-**Autonomous, verifiable AI Data Analyst and text-to-SQL trust platform (`v1.1.0`).**
+[![CI](https://github.com/Akashvxrma/verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/Akashvxrma/verdict/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
+[![Frontend: React 19 + TS](https://img.shields.io/badge/frontend-React%2019%20%2B%20TS-61dafb.svg)](frontend/package.json)
+[![Version](https://img.shields.io/badge/version-2.0.0-informational.svg)](CHANGELOG.md)
 
-Verdict turns natural-language data analysis from unverified guesses into an auditable pipeline. Every generated query runs inside an isolated read-only sandbox, results undergo deterministic sanity and sensitivity checks, complex root-cause questions decompose into multi-step SQL + AST-guarded Python analyses, and every narrative figure binds directly to a verified result cell.
+**The trust layer for AI-generated analytics.** An analyst asks a data question in plain English.
+Three AI agents work on it with separate contexts: an analyst writes the plan and SQL, an
+independent challenger reads the question on its own before comparing, and an evidence verifier
+checks the final answer against the rows the database returned. A deterministic trust engine,
+not the agents, then decides **ALLOW**, **REVIEW** or **BLOCK** from policy, permission, semantic,
+execution, invariant and agent evidence, and stores an immutable receipt of every check.
 
-See [`docs/API.md`](docs/API.md) for the HTTP/JSON contract, [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for local and container deployment, [`CHANGELOG.md`](CHANGELOG.md) for release notes, [`CONTRIBUTING.md`](CONTRIBUTING.md) for contributor guidelines, and [`SECURITY.md`](SECURITY.md) for security policy.
+Architecture, the requirement-by-requirement status and the honest gaps are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+API: [docs/API.md](docs/API.md).
 
-## Architecture
+## The problem
+
+A wrong SQL answer does not look wrong. A query that misses a join or filters on the wrong value
+returns a plausible number with no error and no warning. Verdict says, for each answer, whether it
+may be released, needs a person, or must be refused, and shows why.
+
+## What exists
+
+| Part | Where | State |
+|---|---|---|
+| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation (an abandoned stream or a passed deadline stops every agent call; not charged); their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server, and **run live on DemoShop** (10 Dec 2026): Qwen2.5-Coder 7B on Ollama in every role, laptop CPU and a Kaggle T4 GPU; see [`docs/DEMO-SCRIPT.md`](docs/DEMO-SCRIPT.md) |
+| Deterministic trust engine: SQL policy, permissions, semantic contracts, invariants, ALLOW/REVIEW/BLOCK | `verdict/trust/`, `verdict/engine/trust.py` | Done, tested, mutation suite |
+| Semantic contracts: drafts, versions, four-eyes approval, import/export | `verdict/engine/contracts.py`, `/api/contracts` | Done, tested |
+| Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |
+| Company documents for retrieval (PDF, Markdown, text): upload with an ACL per document, background ingestion, embeddings through any OpenAI-compatible server, permission-aware passages for the agents, chunk ids and hashes in receipts | `verdict/engine/documents.py`, `/api/knowledge/documents`, Knowledge > Documents | Done, tested offline on SQLite and PostgreSQL 16 + pgvector; **not yet run with a real embedding model**, so retrieval quality is not measured |
+| Tenant data sources: PostgreSQL (tested end to end), Snowflake, BigQuery, Databricks (adapters tested against driver fakes only) | `verdict/connectors/`, `/api/connections` | See [ARCHITECTURE.md](docs/ARCHITECTURE.md#4-enterprise-data-sources) |
+| Multi-tenancy: orgs, RBAC, PostgreSQL row-level security, encrypted credentials, audit log, retention | `verdict/store/`, `verdict/rbac.py` | Done, tested on SQLite and PostgreSQL 16 |
+| Single sign-on (OIDC + PKCE): "Continue with Google / Microsoft", invites, DNS-verified domains with auto-join, "require SSO" | `verdict/api/sso.py`, `/api/auth/sso`, `/api/org/sso` | Done, tested against a mock IdP; **not yet run against live Google or Entra** |
+| External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
+| Python client (`verdict-client`): `verify`, `ask`, `receipt`, `databases`; sync and async; typed models, error classes, retries on 429/503 | [`clients/python/`](clients/python/README.md) | Done, tested with mocked HTTP and against a local server in deterministic mode; not on PyPI |
+| Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
+| Monitoring (Prometheus, alert rules, Grafana dashboard), backup and restore runbook with a restore test, managed-container deployment guide, CI regression gate | [`docs/OPERATIONS.md`](docs/OPERATIONS.md), `docker/monitoring/`, `scripts/restore_check.sh`, `verdict/eval/regression_gate.py` | Monitoring started locally with live metrics; restore tested on PostgreSQL 16 + pgvector in Docker; deployment guide not yet used on a cloud; gate passes locally, not yet run on GitHub |
+| Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
+| DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); run with live agents: the 10 smoke questions (`tests/test_live_smoke.py`) and the 8 demo questions |
+| Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |
+
+## Measured results
+
+**What the current system has been measured on.** The offline benchmark (`python -m
+verdict.eval.benchmark`: 31 cases on a synthetic shop database with scripted agents) and the mutation
+suite (31 injected defects across 9 operators, including a one-to-many join that overcounts a
+metric) show the deterministic engine's behaviour: 100% expected decisions,
+0 false ALLOW, 100% of mutants detected. With scripted agents the agent-level metrics only reflect
+the scripts (challenger detection 18%, shared-error rate 69%), and every decision there was made by
+the deterministic checks. **No measurement yet shows that independent agents improve accuracy**;
+that needs live models on real questions (`POST /api/profiles/{id}/evaluate` or the live benchmark
+mode), and is the first thing to measure in a pilot.
+
+**The DemoShop exam** (`verdict/eval/questions/`, 105 questions with an answer key) measures the
+whole pipeline, Agent 1 included: `python -m verdict.eval.pipeline_eval --split test` (scripted) or
+`--live`. With scripted agents answering with the reference queries, the test split gives 0 false
+ALLOW (0/73, 95% CI 0-5.0%) and 95.9% accuracy: three correct queries are held at REVIEW by the
+engine (`results/pipeline_eval/2026-12-09_scripted/report.md`). That checks the harness and the
+engine, not a model. **The full live exam has not been run yet** (planned on the GPU server).
+
+**Live agents on DemoShop (10 Dec 2026).** Roster: `qwen2.5-coder:7b-instruct-q4_K_M` on Ollama in
+every agent role, prompts v2, cache off. Smoke test (`VERDICT_LIVE=1 pytest
+tests/test_live_smoke.py`): 10/10 asks completed, 9/10 with SQL and rows, 9/10 at the expected
+decision (the tenth, "Who are our best customers?", went to REVIEW instead of a clarifying
+question); the email question was blocked; only answers were charged. The 8 demo questions gave
+the same decision on every run (2 runs each, the email question 6). Time per ask: 13 to 28 s on a
+Kaggle T4 GPU, 9 to 30 min on an 8 GB laptop CPU. Llama 3.1 8B and Mistral NeMo 12B were tried as
+a separate challenger and rejected: they flagged the normal calendar-year reading as a critical
+error on most questions (`docs/DEPLOYMENT.md`, "Rosters"). This is a smoke test and a demo
+rehearsal, not an accuracy measurement.
+
+**Research history (the retired agreement engine).** Before the three-agent design, Verdict wrote
+the SQL 8 times and trusted answers when attempts agreed. On BIRD dev with the project's scorer:
+
+| Model | Correct, one greedy answer, 1,534 questions |
+|---|---|
+| Qwen2.5-Coder-1.5B, not trained | 24.6% |
+| After SFT (SFT v2) | 43.5% |
+| After GRPO v1 / v2 | 44.3% / 44.7%: no significant gain over SFT (paired test, p = 0.13 for v2) |
+
+On 300 held-out questions, answers the agreement rule labelled Trusted were right 88 of 105 times
+(84%, 95% range 76-90%), below the 85% target; no agreement threshold reached the target
+([method](docs/TRUST-RUN.md), `results/trust_eval/kaggle_2026-11-30/`). That result is why
+agreement voting was replaced; the old engine lives in `verdict/eval/legacy/` for these evaluations only.
+
+## Known limits
+
+- Independence of the agents is configurable and recorded, but its benefit is not yet measured.
+- Snowflake, BigQuery and Databricks adapters have not run against the live services: run the
+  connection test with real, read-only credentials before relying on one.
+- Row-level filtering inside a customer's database is the customer role's job (or their RLS);
+  Verdict enforces table and column permissions and read-only execution on top.
+- Single sign-on is OIDC only (no SAML, no SCIM provisioning) and has been tested against a mock
+  identity provider, not yet live Google or Entra. See [ARCHITECTURE.md](docs/ARCHITECTURE.md#11-remaining-gaps).
+- The Python analysis sandbox is used only by the legacy engine and is risk reduction, not a
+  security boundary ([SECURITY.md](SECURITY.md)).
+
+## Repository layout
 
 ```
-+-----------------------------------------------------------------------+
-|  React 19 + Tailwind SPA (frontend/)                                  |
-|  Multi-turn Ask, Receipt, AutoChart, Review Queue, Saved Monitors     |
-+-----------------------------------+-----------------------------------+
-                                    | HTTP / JSON (/api/*)
-                                    v
-+-----------------------------------------------------------------------+
-|  FastAPI Backend (verdict/api/)                                       |
-|  Auth & Credits, Thread History, Knowledge Store, Reviews & Monitors  |
-+-----------------------------------+-----------------------------------+
-                                    |
-                                    v
-+-----------------------------------------------------------------------+
-|  Autonomous Engine (verdict/engine/)                                  |
-|  Profiler -> Prompt Builder -> Self-Repair -> Sanity & Perturbation   |
-|  -> Multi-Step Planner -> Cell-Bound Narrative -> Scheduled Monitor   |
-+-------------------+-------------------------------+-------------------+
-                    |                               |
-                    v                               v
-+-----------------------------------+   +-------------------------------+
-| Read-Only SQL Execution Sandboxes |   | AST-Guarded Python Sandbox    |
-| SQLite (mode=ro + authorizer)     |   | Isolated subprocess (-I)      |
-| DuckDB / PostgreSQL (READ ONLY)   |   | pandas, numpy, scipy, capped  |
-+-------------------+---------------+   +---------------+---------------+
-                    |                                   |
-                    +-----------------+-----------------+
-                                      v
-                        SQLite App Store (data/app.db)
+verdict/
+  agents/        analyst, challenger, verifier; providers, roster (model per role), prompts
+  trust/         deterministic checks: policy, semantics, invariants, restricted execution, receipts
+  engine/        trust decision, contracts, model writers, knowledge, schema and profiling
+  intelligence/  tenant profiles (agents, policy, retrieval, adapters), evaluation gate
+  connectors/    SQLite, DuckDB, PostgreSQL, Snowflake, BigQuery, Databricks; tenant registry
+  store/         app database (SQLite or PostgreSQL 16 + RLS), migrations, tenant scope
+  api/           FastAPI: routes, trust flow, audit log, observability, readiness
+  verifier/      sandboxed SQLite execution, read-only filter
+  eval/          benchmark, mutation suite, trust run, DemoShop exam (questions/, pipeline_eval.py);
+                 legacy/ = the retired agreement engine
+  train/         SFT and GRPO (optional extra, not in the image)
+clients/python/  verdict-client, the Python SDK for /v1/verify (separate package)
+frontend/        React + TypeScript web app
+docs/            architecture, API, deployment, trust run, load test
+docker/          PostgreSQL init (roles, pgvector)
+tests/           pytest suite (SQLite; PostgreSQL tests run when a server is available)
 ```
 
-## Key Capabilities
+## Try it in 2 minutes
 
-- **Live streaming progress & multi-turn analytical threads (`POST /api/ask/stream`, `GET /api/threads`):** Server-Sent Events stream real-time analysis stages (`profiling`, `generating`, `executing`, `repairing`, `verifying`, `investigating`, `narrating`) with conversational follow-ups, one-click schema-grounded follow-up suggestions (`suggested_followups`), and full Thread Brief Markdown export.
-- **Interactive workbench & dataset management (`Data`, `History`, `Admin`, `AutoChart`):** switch between valid bar/line/scatter chart modes, export charts as SVG, run read-only ad-hoc queries with CSV export in the SQL Workbench, delete user-uploaded databases (`DELETE /api/databases/{id}`), browse grouped conversation threads, inspect live server health, and manage the Answer Cache (`/api/admin/cache`).
-- **Read-only local schema profiling & privacy boundary (`verdict/engine/profiler.py`, `verdict/connectors/postgres.py`):** computes row counts, NULL rates, min/max bounds, low-cardinality distinct values, and explicit/inferred foreign keys (including PostgreSQL `pg_class.reltuples` and `information_schema` FKs) cached by DB SHA-256. Cloud model prompts never receive raw rows or sampled column values; local Qwen receives full schema/value context.
-- **Bounded inspect-plan-repair loop (`verdict/engine/repair.py`):** automatically detects execution errors, empty results, NULL scalars, filtered `COUNT(*) = 0` queries, and filter literal casing/spelling mismatches, probing and repairing up to `VERDICT_REPAIR_MAX_ITERS` times.
-- **Sanity, ambiguity & anti-memorization checks (`verdict/engine/sanity.py`, `verdict/verifier/perturb.py`, `verdict/engine/ambiguity.py`):** flags Cartesian/multiplicative join fan-out, out-of-range counts or percentages, missing domain schema concepts, genuine two-meaning SQL splits with inline disambiguation, and table-ignoring constant literals via DDL-only schema clones and synthetic probe rows.
-- **Multi-step analytical planner & Python sandbox (`verdict/engine/planner.py`, `verdict/verifier/python_sandbox.py`):** plans SQL + Python statistical analyses (variance decomposition, anomaly detection, correlation) with AST allowlisting, disabled file I/O (`builtins.open`/`io.open` blocked), row caps (`5000`), and JSON output caps (`4 MB`).
-- **Deterministic AutoChart & cell-bound narratives (`verdict/api/present.py`, `verdict/engine/narrative.py`):** infers line, bar, and scatter specs deterministically, verifies every number against `(step_id, row, col)` result cells, and supports Executive Brief Markdown (`.md`) export.
-- **Scheduled anomaly monitors (`verdict/engine/monitor.py`, `/api/saved`):** monitors saved queries and deterministic investigation pipelines hourly, daily, or weekly with baseline drift alerts.
-- **Multi-engine connectors & uploads (`verdict/connectors/`, `verdict/engine/ingest.py`):** supports CSV, XLSX, Parquet, and SQLite uploads plus read-only DuckDB (`.duckdb`/`.parquet`/`.csv`) and PostgreSQL (`VERDICT_POSTGRES_DSN`) querying.
-- **Private local Qwen & Model Arena (`POST /api/arena/run`):** evaluates local trained Qwen (`verdict-qwen`), base Qwen, and optional outside models side-by-side in direct mode without heuristic masking.
-
-## Quickstart
-
-### 1. Local Development
-
-Requires Python 3.11 or 3.12 and Node.js 22 (or 20+).
+Requires Python 3.11 or 3.12, [uv](https://docs.astral.sh/uv/), Node.js and `make`.
 
 ```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[app,dev]"
-# Optional: pip install -e ".[app,dev,duckdb,postgres]"
-
-cp .env.example .env
-# Edit .env to set VERDICT_ADMIN_EMAIL / VERDICT_ADMIN_PASSWORD and model endpoints
-
-cd frontend
-npm ci
-npm run build
-cd ..
-
-uvicorn verdict.api.main:app --port 8000
+git clone https://github.com/Akashvxrma/verdict.git && cd verdict
+make install        # Python and frontend dependencies
+make demo           # builds data/demo_shop/demo_shop.sqlite and seeds the demo org; prints the logins
+make dev            # API on :8000 (in one terminal)
+make dev-web        # web app on http://localhost:5173 (in another)
 ```
 
-When `frontend/dist` is present, FastAPI serves both `/api/*` and the React SPA at `http://localhost:8000`. During active frontend development, run `cd frontend && npm run dev` on port `5173`.
+Log in as `analyst@demoshop.example` with the password `make demo` printed (or set
+`VERDICT_DEMO_PASSWORD` before running it). DemoShop is selected on the Ask screen, its five
+contracts are approved on the Contracts screen, and its policy makes customer email and phone
+owner-only. Pick an example question. To see an answer, a model must be configured
+([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)); the checks, contracts and policy work without one.
+Then ask *"List the email addresses of our top 10 customers"*, which the analyst may not read.
+What the data holds and which traps are planted: [examples/demo_shop/README.md](examples/demo_shop/README.md).
 
-### 2. Docker Compose
+Without `make` (Windows without it installed): `uv sync --extra app --extra dev --extra duckdb
+--extra postgres`, `cd frontend && npm ci`, `uv run python scripts/seed_demo.py`, then
+`uv run uvicorn verdict.api.main:app --reload --port 8000` and `cd frontend && npm run dev`.
+
+## Getting started
+
+Requires Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-cp .env.example .env
-docker compose up --build
+make install        # uv sync (app, dev, duckdb, postgres) + npm ci
+make demo           # the DemoShop database, demo org, approved contracts and policy (idempotent)
+make test           # pytest (PostgreSQL tests skip without a server; make pg-start runs one locally)
+make dev            # API on :8000 (SQLite data/app.db)
+make dev-web        # web app on :5173
 ```
 
-To run a self-contained Ollama container alongside Verdict, use the `ollama` profile and set `VERDICT_QWEN_URL=http://ollama:11434/v1` (or `http://host.docker.internal:11434/v1` when using Ollama on the Docker host):
+Production layout (PostgreSQL 16 + pgvector, migrations as the owner, API as a DML-only role):
+see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Every setting is listed there.
 
-```bash
-docker compose --profile ollama up --build
-```
-
-To bake optional DuckDB and PostgreSQL connector drivers into the image:
-
-```bash
-docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.1.0 .
-```
-
-## Evaluation & Honest Benchmarks
-
-- **Measured BIRD dev (1,534 questions, execution accuracy):**
-  - Qwen2.5-Coder-1.5B Base: `24.6%`
-  - Verdict SFT v2 (1.5B): `43.5%` (+353 recovered vs -64 lost, McNemar p ~ 1.7e-49)
-  - BIRD ground-truth SQL audit (`verdict/audit`): `1,531 / 1,534` (`99.8%`) executed cleanly.
-- **Curated v1 Autonomous Suite (`verdict/eval/v1_suite.py`, `scripts/eval_v1.py`):**
-  - 24 benchmark tasks across `examples/sales.csv` and a 4-table e-commerce schema (`direct_clean`, `self_repair`, `unanswerable`, `ambiguity_and_sanity`, `investigation`), reporting per-category Wilson 95% confidence intervals and `p50`/`p95` latencies.
-  - `--mode offline` runs deterministic mock writers for CI regression gating (offline mock pass rates validate pipeline logic and safeguards, not live LLM accuracy, and are never written to `results/results.json`).
-  - `--mode live --provider {ollama,openai,gemini}` measures real model endpoints and optionally writes `tested_trust` and `arena_models` to `results/results.json` when `--write-results` is passed.
-
-## Verification Commands
-
-```bash
-# Full backend unit, security, and API E2E suite
-.venv/bin/pytest -q
-
-# Curated 24-case offline benchmark gate
-.venv/bin/python scripts/eval_v1.py --mode offline --attempts 4 --out /tmp/v1_eval_report.json
-
-# Frontend lint and production bundle
-cd frontend && npm run lint && npm run build && cd ..
-
-# Headless browser smoke check across core SPA routes
-.venv/bin/python scripts/e2e_browser_check.py
-```
-
-## Known Limitations & Disclaimer
-
-- Direct query confidence still relies on single-model self-agreement when no independent second model is configured; shared semantic misunderstandings across attempts can still agree.
-- Knowledge matching relies on word/TF-IDF similarity unless canonical metric meanings are curated.
-- External warehouse `/api/ask` NL-to-SQL profiling currently targets SQLite and uploaded CSV/XLSX/Parquet/SQLite datasets; external PostgreSQL connections via `VERDICT_POSTGRES_DSN` are supported read-only on `/api/sql/run`.
-- DuckDB and PostgreSQL drivers (`duckdb`, `psycopg[binary]`) and GPU training packages (`torch`, `transformers`, `peft`, `trl`) are optional extras.
-
-Verdict is a decision-support platform executing read-only SQL queries and restricted Python statistics. Validate critical business figures independently before production reliance.
-
-## Maintainer & Repository
+## Maintainer & Ownership
 
 - **Author & Maintainer:** Akash Verma ([`@Akashvxrma`](https://github.com/Akashvxrma))
+- **Contact:** `akashvermacv5@gmail.com`
 - **Repository:** [`github.com/Akashvxrma/verdict`](https://github.com/Akashvxrma/verdict)
+- **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
+- **Security Policy:** [`SECURITY.md`](SECURITY.md)
 
 ## License
 
 MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Akash Verma.
+
+## Important disclaimer
+
+Verdict is decision support. It runs read-only queries and refuses writes, but its decisions are
+only as good as the checks and evidence behind them. Connect it to production data only through a
+read-only role, with data policies set, and keep a person in the loop for REVIEW answers.

@@ -1,6 +1,6 @@
 """Curated v1 benchmark suite (24 cases across 2 multi-domain databases).
 
-Covers 5 evaluation categories end-to-end through ``verdict.engine.ask.ask()``:
+Covers 5 evaluation categories end-to-end through ``verdict.eval.legacy.ask.ask()``:
   1. ``direct_clean`` (8 cases): single-table & multi-table JOIN aggregations.
   2. ``self_repair`` (4 cases): lowercase / case-mismatched filter literals.
   3. ``unanswerable`` (4 cases): ungrounded external domain metrics.
@@ -15,15 +15,15 @@ import math
 import sqlite3
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from verdict.config import REPO_ROOT
-from verdict.engine.ask import Answer, ask
 from verdict.engine.ingest import ingest
 from verdict.engine.llm import FixedWriter, SQLWriter
+from verdict.eval.legacy.ask import Answer, ask
 from verdict.eval.metrics import rate
 from verdict.verifier.compare import compare_results
 from verdict.verifier.pool import execute_isolated
@@ -451,8 +451,8 @@ def build_v1_cases() -> list[EvalCase]:
             "investigation",
             "sales",
             "Why did sales change across months?",
-            "auto",
-            "trusted",
+            "investigation",
+            "review",
             mock_replies=_plan_reply(sales_trend_plan),
         ),
         EvalCase(
@@ -460,8 +460,8 @@ def build_v1_cases() -> list[EvalCase]:
             "investigation",
             "ecom",
             "What drove revenue drop in March?",
-            "auto",
-            "trusted",
+            "investigation",
+            "review",
             mock_replies=_plan_reply(ecom_march_drop_plan),
         ),
         EvalCase(
@@ -469,8 +469,8 @@ def build_v1_cases() -> list[EvalCase]:
             "investigation",
             "ecom",
             "Are price and freight correlated?",
-            "auto",
-            "trusted",
+            "investigation",
+            "review",
             mock_replies=_plan_reply(ecom_corr_plan),
         ),
         EvalCase(
@@ -478,7 +478,7 @@ def build_v1_cases() -> list[EvalCase]:
             "investigation",
             "sales",
             "Why did customer satisfaction drop?",
-            "auto",
+            "investigation",
             "reject",
             expected_reason="not_in_data",
             mock_replies=('{"cannot_answer": true, "missing": "satisfaction"}',) * 8,
@@ -515,7 +515,9 @@ def score_case_result(
         if cmp.verdict != "correct":
             return False, f"answer mismatch ({cmp.verdict}): got={ans.rows[:3]}, expected={gold.rows[:3]}"
 
-    if case.category == "investigation" and case.expected_verdict == "trusted":
+    # An investigation is never Trusted (no agreement vote), so a passing one
+    # is Review with real steps behind it.
+    if case.category == "investigation" and case.expected_verdict in ("trusted", "review"):
         if ans.analysis_mode != "investigation":
             return False, f"expected analysis_mode='investigation', got {ans.analysis_mode}"
         if len(ans.steps) < 2 or not ans.rows:
@@ -531,8 +533,8 @@ def _percentile(values: list[float], pct: float) -> float:
         return 0.0
     xs = sorted(values)
     idx = (len(xs) - 1) * (pct / 100.0)
-    lo = int(math.floor(idx))
-    hi = int(math.ceil(idx))
+    lo = math.floor(idx)
+    hi = math.ceil(idx)
     if lo == hi:
         return round(xs[lo], 1)
     return round(xs[lo] * (hi - idx) + xs[hi] * (idx - lo), 1)
@@ -586,6 +588,7 @@ def run_v1_suite(
                 prompt_style=prompt_style,
                 allow_sample_values=allow_sample_values,
                 mode=case.mode,  # type: ignore[arg-type]
+                auto_repair=(case.category == "self_repair"),
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
             latencies.append(elapsed_ms)

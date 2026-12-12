@@ -3,7 +3,7 @@
 import pytest
 
 from tests.test_accounts import admin_client
-from tests.test_api import ask, block, env  # noqa: F401  (env is a fixture)
+from tests.test_api import as_admin, ask, block
 
 
 @pytest.fixture
@@ -35,7 +35,8 @@ def test_knowledge_change_skips_the_cache(cenv):
     client, w, _ = cenv
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     ask(client, "How many students?")
-    client.post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"})
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
     w.replies = [block("SELECT 99")] * 8
     r = ask(client, "How many students?")
     assert r["cache_hit"] is False and r["answer_text"] == "99"
@@ -70,3 +71,50 @@ def test_provider_asks_are_free_and_can_clear_the_cache(cenv):
     assert client.get("/api/admin/cache").status_code == 403
     assert admin.delete("/api/admin/cache").json() == {"ok": True, "removed": 1}
     assert admin.get("/api/admin/cache").json() == []
+
+
+def test_model_down_after_a_knowledge_change_serves_the_earlier_answer(cenv):
+    client, w, _ = cenv
+    w.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    ask(client, "How many students?")
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
+    w.down = True
+    r = ask(client, "How many students?")
+    assert r["cache_hit"] is True and r["cache_stale"] is True and r["answer_text"] == "3"
+    # a question that was never answered still fails
+    assert client.post("/api/ask", json={"question": "Something new?"}).status_code == 503
+    # with the model back, the next ask runs fresh on the new knowledge
+    w.down = False
+    w.replies = [block("SELECT 99")] * 8
+    r = ask(client, "How many students?")
+    assert r["cache_hit"] is False and r["answer_text"] == "99"
+
+
+def _stream_events(client, question: str) -> list[tuple[str, dict]]:
+    """POST /api/ask/stream and return its (event, data) pairs in order."""
+    import json
+
+    r = client.post("/api/ask/stream", json={"question": question})
+    assert r.status_code == 200
+    events = []
+    for block_text in r.text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block_text.splitlines() if ": " in line)
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_stream_also_serves_the_earlier_answer_when_the_model_is_down(cenv):
+    client, w, _ = cenv
+    w.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    ask(client, "How many students?")
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
+    w.down = True
+    events = _stream_events(client, "How many students?")
+    kind, done = events[-1]
+    assert kind == "done"
+    assert done["cache_hit"] is True and done["cache_stale"] is True and done["answer_text"] == "3"
+    assert done["usage"] == {"model_ms": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    # a question that was never answered still ends in an error event
+    assert _stream_events(client, "Something new?")[-1][0] == "error"

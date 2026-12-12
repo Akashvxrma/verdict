@@ -1,1 +1,8 @@
-"""Verdict v1.1.0 - autonomous, verifiable AI Data Analyst and text-to-SQL trust engine."""
+"""Verdict — a verifiable RL environment for text-to-SQL.
+
+Public surface (see LLD "Key Interfaces"):
+    from verdict import VerificationResult
+
+The product owns the name `Verdict`, so the verifier's return type is
+`VerificationResult` — see Reconciliation note #1.
+"""

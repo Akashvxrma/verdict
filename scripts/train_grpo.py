@@ -21,6 +21,7 @@ Environment:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -32,14 +33,15 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import data_root, results_root  # noqa: E402
-from verdict.data.loaders import has_database, load_bird_dev, load_bird_train  # noqa: E402
-from verdict.train.batch import (  # noqa: E402
+from verdict.config import data_root, results_root
+from verdict.data.loaders import has_database, load_bird_dev, load_bird_train
+from verdict.train.batch import (
     create_train_val_split,
     holdout_split,
     stratified_train_val_split,
 )
-from verdict.train.grpo import GRPOTrainer, GRPOTrainingConfig  # noqa: E402
+from verdict.train.grpo import GRPOTrainer, GRPOTrainingConfig
+from verdict.train.run_record import grpo_reward, save_record, training_record
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ def parse_args() -> argparse.Namespace:
                    help="schema text limit in characters; use the same value for SFT, pass rate, GRPO and evaluation")
     p.add_argument("--checkpoint-dir", default="checkpoints")
     p.add_argument("--reward-timeout", type=float, default=DEFAULTS.reward_timeout_s,
-                   help="seconds each SQL execution may run during reward scoring (default matches eval 30s)")
+                   help="seconds each SQL execution may run during reward scoring (default 5; eval uses 30)")
     p.add_argument("--num-tasks", type=int, default=None, help="use only N tasks (sampled across databases)")
     p.add_argument("--seed", type=int, default=DEFAULTS.seed)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -175,10 +177,27 @@ def main() -> int:
     )
     trainer = GRPOTrainer(config=config, db_root=db_root)
 
+    # Saved before training starts, so even a stopped run says how it was made.
+    if args.train_dir is None:
+        data_files = {"dev.json": data_root() / "dev.json"}
+    else:
+        data_files = {"train_all.json": args.train_dir / "train_all.json",
+                      "schemas.json": args.train_dir / "schemas.json"}
+    if args.task_ids:
+        data_files["task_ids"] = args.task_ids
+    record = training_record("grpo", args, data_files=data_files,
+                             reward=grpo_reward(config.reward_scheme, config.reward_timeout_s))
+    record["learning_rate"] = lr
+    record["train_question_ids_sha256"] = hashlib.sha256(
+        json.dumps(sorted(t.question_id for t in train_tasks)).encode()).hexdigest()
+    save_record(record, config.checkpoint_dir)
+
     start = time.time()
     result = trainer.fit(train_tasks, val_tasks)
     elapsed = time.time() - start
     metrics = result["metrics"]
+    record["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    save_record(record, config.checkpoint_dir)
 
     results_path = results_root() / "training_results.json"
     results_path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +205,7 @@ def main() -> int:
         json.dumps(
             {
                 "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+                "record": record,
                 "learning_rate": lr,
                 "data": {
                     "total_tasks": len(all_tasks),

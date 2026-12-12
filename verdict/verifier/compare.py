@@ -16,7 +16,12 @@ from itertools import permutations
 
 import sqlglot
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.types import ExecutionResult, VerificationResult
+
+#: Saved with every evaluation result. Change it whenever the rules above change,
+#: so scores made with different rules are never compared as if equal.
+SCORER_VERSION = "compare_results_v1"
 
 #: Decimal places kept when comparing numbers. Rounding, rather than a pairwise
 #: tolerance, lets values be hashed into a Counter. Trade-off: two values on
@@ -37,7 +42,7 @@ def gold_has_order_by(sql: str) -> bool:
     """
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return "order by" in (sql or "").lower()
     if tree is None:
         return "order by" in (sql or "").lower()

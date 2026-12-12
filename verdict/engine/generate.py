@@ -10,7 +10,7 @@ model asked "how happy are our customers?" about a sales table will still
 write some SQL, and the SQL will return some number.
 
 SQL is pulled out of the reply with the same rule used in training
-(verdict.train.reward.extract_sql), so the product and the research read model
+(verdict.engine.sqltext.extract_sql), so the product and the research read model
 output the same way.
 """
 
@@ -20,35 +20,11 @@ import inspect
 import re
 import threading
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from verdict.engine.llm import SQLWriter
-from verdict.train.reward import extract_sql
-
-CANNOT_ANSWER = "CANNOT_ANSWER"
-
-#: Exact system instruction used in SFT and GRPO training (verdict/train/data_prep.py).
-QWEN_SYSTEM_INSTRUCTION = """You are an expert SQL assistant. Given a database schema and a question, write a single SQLite SELECT query that answers the question.
-
-Rules:
-- Use ONLY the tables and columns shown in the schema
-- Return ONLY the SQL query inside a ```sql code block
-- Do not include explanations or comments
-- Make sure the query is syntactically correct"""
-
-PROMPT_TEMPLATE = """You write SQLite queries that answer questions about a database.
-
-Database tables:
-{schema}
-
-{knowledge}Question: {question}
-{hint}
-Rules:
-- Use only the tables and columns listed above.
-- Write one SQLite SELECT query that answers the question.
-- Put the query in a ```sql code block.
-- If these tables cannot answer the question, reply with only the word {cannot}.
-"""
+from verdict.engine.prompts import CANNOT_ANSWER, user_prompt
+from verdict.engine.sqltext import extract_sql
 
 _CANNOT_RE = re.compile(rf"\b{CANNOT_ANSWER}\b")
 
@@ -92,39 +68,20 @@ def build_prompt(
     question: str,
     hint: str | None = None,
     knowledge: str | None = None,
-    style: Literal["standard", "qwen"] = "standard",
+    style: str = "standard_v1",
     profile_context: str | None = None,
     conversation_context: str | None = None,
     allow_cannot_answer: bool = True,
 ) -> str:
-    """Build the SQL generation prompt.
+    """The user message for one question, in prompt version ``style``.
 
-    ``style="standard"`` uses the evaluation prompt (compact schema, CANNOT_ANSWER).
-    ``style="qwen"`` matches the SFT/GRPO training layout (``### Database Schema``,
-    ``### Question``, optional ``### Hint``) so local ``verdict-qwen`` models
-    receive the exact format they were trained on.
+    ``style`` is a version name from verdict.engine.prompts ("standard_v1",
+    "qwen_v1"; the old names "standard" and "qwen" still work). The system
+    message, if the version has one, is sent by the writer.
     """
-    if style == "qwen":
-        schema_block = schema.strip()
-        if profile_context and profile_context.strip():
-            schema_block += "\n\n" + profile_context.strip()
-        hints = [p.strip() for p in (knowledge, conversation_context, hint) if p and p.strip()]
-        if allow_cannot_answer:
-            hints.append(
-                f"If the schema lacks tables or columns required to answer this question, reply only {CANNOT_ANSWER}."
-            )
-        user = f"### Database Schema\n{schema_block}\n\n### Question\n{question.strip()}"
-        if hints:
-            user += "\n\n### Hint\n" + "\n\n".join(hints)
-        user += "\n\nWrite a SQL query to answer this question."
-        return user
-
-    extra_blocks = [b.strip() for b in (profile_context, knowledge, conversation_context) if b and b.strip()]
-    knowledge_block = ("\n\n".join(extra_blocks) + "\n\n") if extra_blocks else ""
-    hint_line = f"Hint: {hint.strip()}\n" if hint and hint.strip() else ""
-    return PROMPT_TEMPLATE.format(
-        schema=schema, question=question.strip(), hint=hint_line, cannot=CANNOT_ANSWER,
-        knowledge=knowledge_block,
+    return user_prompt(
+        style, schema, question, hint=hint, knowledge=knowledge, profile_context=profile_context,
+        conversation_context=conversation_context, allow_cannot_answer=allow_cannot_answer,
     )
 
 
@@ -222,7 +179,7 @@ def generate_attempts(
     n: int = 8,
     hint: str | None = None,
     knowledge: str | None = None,
-    style: Literal["standard", "qwen"] = "standard",
+    style: str = "standard_v1",
     profile_context: str | None = None,
     conversation_context: str | None = None,
     allow_cannot_answer: bool = True,
@@ -231,13 +188,13 @@ def generate_attempts(
     deadline: float | None = None,
 ) -> list[Attempt]:
     """Ask ``writer`` for ``n`` independent replies and parse each one."""
-    base_kwargs = dict(
-        knowledge=knowledge,
-        style=style,
-        profile_context=profile_context,
-        conversation_context=conversation_context,
-        allow_cannot_answer=allow_cannot_answer,
-    )
+    base_kwargs: dict[str, Any] = {
+        "knowledge": knowledge,
+        "style": style,
+        "profile_context": profile_context,
+        "conversation_context": conversation_context,
+        "allow_cannot_answer": allow_cannot_answer,
+    }
     if diverse_prompts and n >= 4 and callable(getattr(writer, "write_batch", None)):
         prompts: list[str] = []
         for i in range(n):
